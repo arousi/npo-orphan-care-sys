@@ -1,0 +1,17 @@
+# Normalize line endings: store LF in the repo, check out native on each OS.
+* text=auto
+
+# Windows scripts should keep CRLF on checkout
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Unix scripts keep LF
+*.sh text eol=lf
+
+# Treat these as binary (never diff/merge or touch EOL)
+*.ods binary
+*.xlsx binary
+*.xls binary
+*.bak binary
+*.png binary
+*.pdf binary
