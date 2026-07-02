@@ -27,18 +27,27 @@ reads them back into a canonical `{column: value}` dict (link dropdowns shown as
 `id — name` are parsed back to the id). Wired to the existing `repo/` backends
 (SQLite / XLSX / ODS) and `service/` (auth, i18n, PDF, backup).
 
-## 3. LibreOffice ODS — `mini_db/kahatayn_spec_forms.py`  (APSO Python macros)
-Generic spec-driven Add macros, one button entry point per form (`form_person`,
-`form_orphan`, …), that prompt field-by-field (showing valid options for
-select/link fields), validate, and append a row to the correct canonical sheet.
+## 3. LibreOffice ODS — APSO Python macros
+
+Two macro files:
+- `mini_db/kahatayn_spec_forms.py` — generic spec-driven **Add** macros, one entry
+  point per form (`form_person`, `form_orphan`, …). Each prompts field-by-field
+  (showing valid options for select/link fields), validates, and appends a row to
+  the correct canonical sheet.
+- `mini_db/kahatayn_dashboard.py` — `build_dashboard()` (re)builds the
+  `input_dashboards` sheet into a bilingual launcher: title, instructions, grouped
+  section headers, and **one push-button per form**, each auto-wired to its
+  `form_*` macro. Idempotent — re-run it any time to refresh the buttons.
 
 **Deploy (on your machine — macros can't run in the sandbox):**
 1. Install the **APSO** extension for LibreOffice.
-2. Copy the macro file to the LibreOffice user scripts folder:
+2. Copy **both** macro files to the LibreOffice user scripts folder:
    - Windows: `%APPDATA%\LibreOffice\4\user\Scripts\python\`
    - Linux: `~/.config/libreoffice/4/user/Scripts/python/`
-3. Open `main.ods`, then assign each button on the `input_dashboards` sheet to the
-   matching `form_*` macro (right-click a Form Control → *Assign Macro*).
+3. Open `main.ods`, then run once: *Tools > Macros > Organize Python Macros (APSO)
+   > kahatayn_dashboard > build_dashboard*. The buttons appear on
+   `input_dashboards`; click any to open its entry form. (No manual button
+   assignment needed — `build_dashboard` wires them for you.)
 
 The macros locate `exports/forms_spec.json` relative to the open workbook, so keep
 the repo layout intact.
