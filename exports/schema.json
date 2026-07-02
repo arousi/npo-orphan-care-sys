@@ -2,10 +2,60 @@
   "input_dashboards": {
     "source_file": "main.ods",
     "sheet_name": "input_dashboards",
-    "row_count": 53,
+    "row_count": 16,
     "columns": [
       {
         "name": "Register Person Form تسجيل شخص جديد",
+        "type": "text"
+      },
+      {
+        "name": "Column_1",
+        "type": "text"
+      },
+      {
+        "name": "Column_2",
+        "type": "text"
+      },
+      {
+        "name": "Add Assessment Form إضافة تقييم لأسرة",
+        "type": "text"
+      },
+      {
+        "name": "Column_4",
+        "type": "text"
+      },
+      {
+        "name": "Column_5",
+        "type": "text"
+      },
+      {
+        "name": "Patch Person Form تحديث بيانات شخص",
+        "type": "text"
+      },
+      {
+        "name": "Column_7",
+        "type": "text"
+      }
+    ]
+  },
+  "input_Utility-المرفقات": {
+    "source_file": "main.ods",
+    "sheet_name": "input_Utility-المرفقات",
+    "row_count": 7,
+    "columns": [
+      {
+        "name": "Add Document Form إضافة مستند",
+        "type": "text"
+      }
+    ]
+  },
+  "input_Donor-التبرع": {
+    "source_file": "main.ods",
+    "sheet_name": "input_Donor-التبرع",
+    "row_count": 19,
+    "columns": [
+      {
+        "name": "Patch Donor Form تحديث بيانات متبرع",
         "type": "text"
       },
       {
@@ -21,11 +71,11 @@
         "type": "text"
       },
       {
-        "name": "Add Payment Form إضافة دفع ليتيم",
+        "name": "Column_4",
         "type": "text"
       },
       {
-        "name": "Column_5",
+        "name": "Add Deposit Form إضافة إيداع جديد",
         "type": "text"
       },
       {
@@ -37,31 +87,7 @@
         "type": "text"
       },
       {
-        "name": "Column_8",
-        "type": "text"
-      },
-      {
-        "name": "Add Representative Form إضافة ممثل قانوني",
-        "type": "text"
-      },
-      {
-        "name": "Column_10",
-        "type": "text"
-      },
-      {
-        "name": "Column_11",
-        "type": "text"
-      },
-      {
-        "name": "Column_12",
-        "type": "text"
-      },
-      {
-        "name": "Column_13",
-        "type": "text"
-      },
-      {
-        "name": "Add Donor Form إضافة متبرع",
+        "name": "Add Payment Form إضافة مدفوعات لليتامى و العائلات",
         "type": "text"
       }
     ]
@@ -129,6 +155,10 @@
       {
         "name": "role",
         "type": "text"
+      },
+      {
+        "name": "notes",
+        "type": "text"
       }
     ]
   },
@@ -150,7 +180,63 @@
         "type": "text"
       },
       {
-        "name": "number_of_children",
+        "name": "number_members",
+        "type": "text"
+      },
+      {
+        "name": "salary المرتب",
+        "type": "text"
+      },
+      {
+        "name": "side_income الدخل الجانبي",
+        "type": "text"
+      },
+      {
+        "name": "gov_support_daman مرتب الضمان",
+        "type": "text"
+      },
+      {
+        "name": "gov_support_tadamun مرتب التضامن",
+        "type": "text"
+      },
+      {
+        "name": "gov_support_child مرتب الطفل",
+        "type": "text"
+      },
+      {
+        "name": "rent الإيجار",
+        "type": "text"
+      },
+      {
+        "name": "extra expenses مصاريف إضافية",
+        "type": "text"
+      },
+      {
+        "name": "extra income دخل اضافي",
+        "type": "text"
+      },
+      {
+        "name": "total_income إجمالي الدخل",
+        "type": "text"
+      },
+      {
+        "name": "net_income صافي الدخل",
+        "type": "text"
+      },
+      {
+        "name": "date تاريخ التقييم",
+        "type": "text"
+      },
+      {
+        "name": "is_ellegible مستحقة للكفالة",
+        "type": "text"
+      },
+      {
+        "name": "Column_16",
+        "type": "text"
+      },
+      {
+        "name": "notes",
         "type": "text"
       }
     ]
@@ -171,6 +257,10 @@
       {
         "name": "person_id",
         "type": "text"
+      },
+      {
+        "name": "notes",
+        "type": "text"
       }
     ]
   },
@@ -189,6 +279,10 @@
       },
       {
         "name": "family_id",
+        "type": "text"
+      },
+      {
+        "name": "notes",
         "type": "text"
       }
     ]
@@ -229,6 +323,14 @@
       {
         "name": "sponsorhip_id",
         "type": "text"
+      },
+      {
+        "name": "notes",
+        "type": "text"
+      },
+      {
+        "name": "is_active",
+        "type": "text"
       }
     ]
   },
@@ -246,11 +348,11 @@
         "type": "text"
       },
       {
-        "name": "Column_2",
+        "name": "status",
         "type": "text"
       },
       {
-        "name": "status",
+        "name": "notes",
         "type": "text"
       }
     ]
@@ -258,7 +360,7 @@
   "deposit type": {
     "source_file": "main.ods",
     "sheet_name": "deposit type",
-    "row_count": 2,
+    "row_count": 5,
     "columns": [
       {
         "name": "id",
@@ -270,6 +372,10 @@
       },
       {
         "name": "is_recurring",
+        "type": "text"
+      },
+      {
+        "name": "notes",
         "type": "text"
       }
     ]
@@ -300,11 +406,15 @@
         "type": "text"
       },
       {
-        "name": "type_id",
+        "name": "type",
         "type": "text"
       },
       {
         "name": "reference",
+        "type": "text"
+      },
+      {
+        "name": "notes",
         "type": "text"
       }
     ]
@@ -319,11 +429,7 @@
         "type": "text"
       },
       {
-        "name": "paths",
-        "type": "text"
-      },
-      {
-        "name": "type_id",
+        "name": "type",
         "type": "text"
       },
       {
@@ -340,6 +446,10 @@
       },
       {
         "name": "reference",
+        "type": "text"
+      },
+      {
+        "name": "notes",
         "type": "text"
       }
     ]
@@ -687,26 +797,22 @@
   "criteria": {
     "source_file": "main.ods",
     "sheet_name": "criteria",
-    "row_count": 0,
+    "row_count": 1,
     "columns": [
       {
         "name": "id",
         "type": "text"
       },
       {
-        "name": "number_of_children",
+        "name": "total_family_members",
         "type": "text"
       },
       {
-        "name": "net_income",
+        "name": "min_amount_per_member",
         "type": "text"
       },
       {
-        "name": "min_amount",
-        "type": "text"
-      },
-      {
-        "name": "max_amount",
+        "name": "sponsorship_amount_per_child",
         "type": "text"
       }
     ]

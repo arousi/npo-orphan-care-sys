@@ -1,10 +1,12 @@
 {
   "file_name": "main.ods",
   "file_extension": ".ods",
-  "sheet_count": 25,
+  "sheet_count": 27,
   "sheets": [
     "view_dashboards",
     "input_dashboards",
+    "input_Utility-المرفقات",
+    "input_Donor-التبرع",
     "Persons",
     "Employees",
     "Families",
