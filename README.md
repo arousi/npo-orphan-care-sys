@@ -130,6 +130,136 @@ documents/Sponsorships/<id>/ — agreements
 The `Documents` table's `path` column stores the relative path from
 `documents/`, making it trivially joinable to any entity.
 
+## ERPNext migration (Phase 8)
+
+The canonical 3NF schema (`main.ods` / `tools/canonical_schema.py`) is built to
+migrate cleanly into **ERPNext v15** with the **Non-Profit** app. The Non-Profit
+module was removed from core ERPNext in v14 and now ships as a standalone Frappe
+app (`frappe/non_profit`). Full field-by-field mapping is in
+[`NORMALIZATION_ERPNEXT_PLAN.md`](NORMALIZATION_ERPNEXT_PLAN.md) §5; this section is
+the practical build + import guide.
+
+### What maps to stock DocTypes
+
+| Local table | ERPNext / Frappe DocType (stock) |
+|---|---|
+| `persons` + `contacts` | **Contact** + **Address** (shared, linked by Dynamic Link) |
+| `cities` | **Territory** |
+| `banks`, `bank_branches`, `bank_accounts` | **Bank**, **Bank Account** |
+| `deposit_types` | **Mode of Payment** |
+| `donors` | **Donor** (+ **Donor Type**) |
+| `donations` | **Donation** (money in) |
+| `disbursements` | **Payment Entry** (money out — full accounting) |
+| `volunteers`, `volunteer_activities` | **Volunteer** (+ **Volunteer Type/Skill**) |
+| `employees` | **Employee** |
+| `system_users` | **User** |
+| `audit_log` | **Version** / activity timeline (not migrated) |
+
+### New custom DocTypes to create
+
+Create these in the app (or a custom app) before importing. Identity follows
+ERPNext's role-centric model — each links to a shared **Contact**/**Address**.
+
+1. **School** — `school_name` (Data), `city` (Link → Territory), `location` (Data),
+   `contact_phone` (Data).
+2. **Family (Household)** — naming series `FAM-.YYYY.-`; `status`
+   (Select: active/inactive/completed), `notes` (Text); child tables `guardians`
+   (Family Guardian) and `members` (Family Member); `number_of_children`
+   (Int, read-only — set from a hook).
+3. **Family Guardian** *(child of Family)* — `contact` (Link → Contact),
+   `role` (Select: Father/Mother/Guardian/Relative).
+4. **Family Member** *(child of Family)* — `contact` (Link → Contact), `notes` (Data).
+5. **Beneficiary** *(the orphan record)* — naming series `ORPHAN-.YYYY.-`;
+   `beneficiary_name` (Data), `contact` (Link → Contact), `family` (Link → Family),
+   `school` (Link → School), `date_of_birth` (Date), `gender` (Select),
+   `national_id` (Data), `health_status` (Select), `is_adult` (Check),
+   `is_active` (Check), `assigned_volunteer` (Link → Volunteer).
+6. **Sponsorship** — `beneficiary` (Link → Beneficiary), `donor` (Link → Donor),
+   `volunteer` (Link → Volunteer), `sponsorship_type`
+   (Select: yearly/monthly/1-time), `status` (Select: active/paused/completed),
+   `start_date` (Date), `end_date` (Date), `amount` (Currency),
+   `currency` (Link → Currency).
+7. **Family Assessment** — `family` (Link → Family), `assessment_date` (Date),
+   income: `salary`, `side_income`, `gov_support_daman`, `gov_support_tadamun`,
+   `gov_support_child` (Currency); expenses: `rent`, `utilities`, `food`,
+   `education`, `health`, `other_expenses` (Currency); `total_income`,
+   `total_expenses`, `net_income` (Currency, read-only — computed in `validate`);
+   `is_accepted` (Check, auto-set from Eligibility Criteria), `notes` (Text).
+8. **Eligibility Criteria** — `max_children` (Int), `max_net_income` (Currency),
+   `min_amount` (Currency), `max_amount` (Currency).
+9. **Beneficiary Document** — `document_type` (Select/Link), `beneficiary`
+   (Link → Beneficiary), `attachment` (Attach), `issue_date` (Date),
+   `expiry_date` (Date), `reference` (Data), `notes` (Data). *(Chosen over bare
+   file attachments so ID/certificate expiry is reportable.)*
+
+Add a `legacy_id` (Data) custom field to every imported DocType to hold the
+original integer `id` — this is the cross-walk used to resolve foreign keys to the
+new ERPNext `name` values.
+
+### Importing the data
+
+**Prerequisites**
+```bash
+# on the ERPNext v15 bench
+bench get-app non_profit https://github.com/frappe/non_profit
+bench --site <site> install-app non_profit
+# enable multi-currency + create the Company, then create the custom DocTypes above
+```
+
+**Generate + validate the feed**
+```bash
+python convert.py            # writes exports/data/*.json (+ schema/relationships)
+python tools/validate_data.py  # MUST pass: FK integrity, required fields, unique keys
+```
+
+**Import order** (parents before children so links resolve):
+Territory (cities) → Currency → Mode of Payment (deposit_types) → Bank → Bank Account
+→ Contact/Address (persons + contacts) → Donor → Volunteer → School → Family
+(+ guardians/members) → Beneficiary (orphans) → Sponsorship → Donation → Payment
+Entry (disbursements) → Family Assessment → Beneficiary Document → Eligibility Criteria.
+
+**Method A — Frappe Data Import (no code):** for each DocType, convert its
+`exports/data/<table>.json` to CSV, open *Data Import → Insert New Records*, map
+columns (including `legacy_id`), and import in the order above. Re-run per DocType.
+
+**Method B — bench/API script (recommended for FK resolution):** insert parents,
+build a `{legacy_id: name}` map from the result, then set the links on children.
+```python
+# bench --site <site> execute path.to.import_npo
+import json, frappe
+
+def load(table):
+    return json.load(open(f"exports/data/{table}.json"))["records"]
+
+def import_table(doctype, table, field_map, links=None, xwalk=None):
+    xwalk = xwalk or {}
+    idmap = {}
+    for r in load(table):
+        doc = {"doctype": doctype, "legacy_id": r["id"]}
+        for src, dst in field_map.items():
+            if r.get(src) not in (None, ""):
+                doc[dst] = r[src]
+        for fk, (target, dst) in (links or {}).items():   # resolve legacy id -> name
+            if r.get(fk):
+                doc[dst] = xwalk[target].get(str(r[fk]))
+        d = frappe.get_doc(doc).insert(ignore_permissions=True)
+        idmap[str(r["id"])] = d.name
+    frappe.db.commit()
+    return idmap
+
+xwalk = {}
+xwalk["families"]     = import_table("Family", "families", {"family_code": "family_code", "status": "status"})
+xwalk["schools"]      = import_table("School", "schools", {"name": "school_name"})
+xwalk["beneficiaries"]= import_table("Beneficiary", "orphans",
+                          {"health_status": "health_status", "is_adult": "is_adult"},
+                          links={"family_id": ("families", "family"),
+                                 "school_id": ("schools", "school")}, xwalk=xwalk)
+# …continue for sponsorships, donations, payment entries, assessments…
+```
+
+After import, spot-check a few records, confirm link fields resolved (no blank
+`family`/`beneficiary`), and reconcile totals against `exports/data/`.
+
 ## License
 
 Internal NPO use.
