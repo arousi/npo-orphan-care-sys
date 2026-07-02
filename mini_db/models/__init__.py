@@ -1,12 +1,22 @@
-# Models package
+# Models package — canonical schema (see NORMALIZATION_ERPNEXT_PLAN.md §4)
 from models.models import (
-    Base, Person, Family, Orphan, Volunteer, Donor, Assessment, 
-    Sponsorship, Contact, School, City, Document, DocumentType, 
-    Representative, VolunteerActivity, SystemUser
+    Base,
+    City, School, Bank, BankBranch, DepositType, DocumentType,
+    SponsorshipType, EligibilityCriteria,
+    Person, Contact, BankAccount,
+    Family, Representative, FamilyMember, Orphan,
+    Donor, Volunteer, VolunteerActivity, Employee, SystemUser,
+    Sponsorship, Donation, Disbursement,
+    Assessment, Document, AuditLog,
 )
 
 __all__ = [
-    'Base', 'Person', 'Family', 'Orphan', 'Volunteer', 'Donor', 
-    'Assessment', 'Sponsorship', 'Contact', 'School', 'City', 
-    'Document', 'DocumentType', 'Representative', 'VolunteerActivity', 'SystemUser'
+    "Base",
+    "City", "School", "Bank", "BankBranch", "DepositType", "DocumentType",
+    "SponsorshipType", "EligibilityCriteria",
+    "Person", "Contact", "BankAccount",
+    "Family", "Representative", "FamilyMember", "Orphan",
+    "Donor", "Volunteer", "VolunteerActivity", "Employee", "SystemUser",
+    "Sponsorship", "Donation", "Disbursement",
+    "Assessment", "Document", "AuditLog",
 ]

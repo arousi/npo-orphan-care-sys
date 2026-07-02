@@ -47,17 +47,26 @@ SUPPORTED_EXTENSIONS = (".ods", ".xlsx")
 
 # Maps FK column base names (without "_id") to target table names
 FK_ALIASES = {
-    "rep": "Reps",
-    "orphan": "Orphans",
-    "family": "Families",
-    "donor": "Donors",
-    "school": "Schools",
-    "city": "City",
-    "sponsorhip": "Sponsorships",
+    "person": "persons",
+    "city": "cities",
+    "family": "families",
+    "donor": "donors",
+    "school": "schools",
+    "orphan": "orphans",
+    "volunteer": "volunteers",
+    "assigned_volunteer": "volunteers",
+    "rep": "representatives",
+    "sponsorship": "sponsorships",
+    "sponsorship_type": "sponsorship_types",
+    "deposit_type": "deposit_types",
+    "document_type": "document_types",
+    "bank": "banks",
+    "bank_branch": "bank_branches",
+    "donation": "donations",
 }
 
 # Column names that end with "_id" but are NOT foreign keys
-FK_SKIP_PATTERNS = {"national_id", "type_id"}
+FK_SKIP_PATTERNS = {"national_id", "owner_id", "record_id"}
 
 # Words that identify a cell as a form header (must appear in the cell content)
 FORM_PREFIXES = {"register", "add", "patch", "update", "search", "delete", "new", "edit"}

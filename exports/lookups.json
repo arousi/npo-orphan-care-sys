@@ -1,93 +1,6 @@
 {
-  "document type": {
-    "sheet_name": "document type",
-    "values": [
-      {
-        "id": "",
-        "name": "National ID رقم وطني"
-      },
-      {
-        "id": "",
-        "name": "Passport جواز سفر"
-      },
-      {
-        "id": "",
-        "name": "Medical Report تقرير طبي"
-      },
-      {
-        "id": "",
-        "name": "Death Certificate شهادة وفاة"
-      },
-      {
-        "id": "",
-        "name": "Family Card ورقة عائلة"
-      }
-    ]
-  },
-  "spons_type": {
-    "sheet_name": "spons_type",
-    "values": [
-      {
-        "id": "",
-        "type": "yearly سنوية"
-      },
-      {
-        "id": "",
-        "type": "monthly شهرية"
-      },
-      {
-        "id": "",
-        "type": "1-time مرة واحدة"
-      }
-    ]
-  },
-  "Banks": {
-    "sheet_name": "Banks",
-    "values": [
-      {
-        "id": "1",
-        "name": "Jumhurya"
-      },
-      {
-        "id": "2",
-        "name": "Islamic"
-      },
-      {
-        "id": "3",
-        "name": "Nuran"
-      },
-      {
-        "id": "4",
-        "name": "NCB"
-      },
-      {
-        "id": "5",
-        "name": ""
-      },
-      {
-        "id": "6",
-        "name": ""
-      },
-      {
-        "id": "7",
-        "name": ""
-      },
-      {
-        "id": "8",
-        "name": ""
-      },
-      {
-        "id": "9",
-        "name": ""
-      },
-      {
-        "id": "10",
-        "name": ""
-      }
-    ]
-  },
-  "City": {
-    "sheet_name": "City",
+  "cities": {
+    "sheet_name": "cities",
     "values": [
       {
         "id": "1",
@@ -115,8 +28,86 @@
       }
     ]
   },
-  "Schools": {
-    "sheet_name": "Schools",
+  "schools": {
+    "sheet_name": "schools",
     "values": []
+  },
+  "banks": {
+    "sheet_name": "banks",
+    "values": [
+      {
+        "id": "1",
+        "name": "Jumhurya"
+      },
+      {
+        "id": "2",
+        "name": "Islamic"
+      },
+      {
+        "id": "3",
+        "name": "Nuran"
+      },
+      {
+        "id": "4",
+        "name": "NCB"
+      }
+    ]
+  },
+  "deposit_types": {
+    "sheet_name": "deposit_types",
+    "values": [
+      {
+        "id": "1",
+        "name": "cash",
+        "is_recurring": "0"
+      },
+      {
+        "id": "2",
+        "name": "bank transfer",
+        "is_recurring": "0"
+      }
+    ]
+  },
+  "document_types": {
+    "sheet_name": "document_types",
+    "values": [
+      {
+        "id": "1",
+        "name": "National ID"
+      },
+      {
+        "id": "2",
+        "name": "Passport"
+      },
+      {
+        "id": "3",
+        "name": "Medical Report"
+      },
+      {
+        "id": "4",
+        "name": "Death Certificate"
+      },
+      {
+        "id": "5",
+        "name": "Birth Certificate"
+      }
+    ]
+  },
+  "sponsorship_types": {
+    "sheet_name": "sponsorship_types",
+    "values": [
+      {
+        "id": "1",
+        "name": "yearly"
+      },
+      {
+        "id": "2",
+        "name": "monthly"
+      },
+      {
+        "id": "3",
+        "name": "1-time"
+      }
+    ]
   }
 }
