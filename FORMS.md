@@ -42,10 +42,19 @@ everything, built by `tools/build_input_forms.py`.
   - `input_Family-الأسرة` — Family, Assessment
   - `input_Donor-التبرع` (money) — Donation, Sponsorship, Disbursement
   - `input_Utility-المرفقات` — Contact, Bank Account, Document
-- All app sheets are **right-to-left with Arabic-first labels** (the DB sheets
-  keep `english | عربي` headers — code and exports key on the English token).
-  A bilingual **`guide`** sheet (first tab) explains every button and rule, and
-  the title+status rows are frozen so save feedback stays visible while scrolled.
+- The whole workbook is **right-to-left** and the app UI (dashboards, forms,
+  buttons, guide, search) is **Arabic-only**; the DB sheets keep `english | عربي`
+  column headers — code and exports key on the English token. An Arabic
+  **`guide`** sheet (first tab) explains every button and rule, and the
+  title+status rows are frozen so save feedback stays visible while scrolled.
+- **Buttons are drawing shapes with OnClick macros, NOT form controls** — the
+  ODS writer silently drops form-control shapes on RTL sheets, so real
+  CommandButtons vanish on the next open (bit us once; never again).
+- **Every DB sheet is readable & navigable**: styled frozen header row, zebra
+  row banding, auto-fit columns, and a **بحث** button that prompts for an id or
+  text and jumps to the matching row (or says it doesn't exist).
+- **`search` sheet**: type a term, click **بحث** for workbook-wide results, then
+  select a result row and click **فتح النتيجة** to jump straight to that record.
 - Each form is a bilingual block with an `id` row and four buttons —
   **تحميل Load**, **حفظ Save**, **مسح Clear**, **⚠ حذف Delete**:
   - **Load** (the patch flow) → type an **id, a code, or a name** into the id

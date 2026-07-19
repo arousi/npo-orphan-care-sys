@@ -28,7 +28,6 @@ import os
 import sys
 import json
 import uno
-from com.sun.star.script import ScriptEventDescriptor
 from com.sun.star.awt import Size as UnoSize
 from com.sun.star.awt import Point as UnoPoint
 from com.sun.star.awt import Rectangle as UnoRectangle
@@ -221,13 +220,13 @@ def _canon(name):
     return name.split("|")[0].strip()
 
 
-def arfirst(label):
-    """Swap an 'EN | AR' UI label to Arabic-first (the user base is Arabic-first).
+def aronly(label):
+    """Arabic half of an 'EN | AR' UI label — dashboards are Arabic-only.
     UI labels ONLY — canonical DB sheet headers and tab names must STAY
-    english-first because Canon()/convert.py key on the English token."""
+    'english | عربي' because Canon()/convert.py key on the English token."""
     parts = [p.strip() for p in str(label).split("|")]
     if len(parts) == 2:
-        return "%s   |   %s" % (parts[1], parts[0])
+        return parts[1]
     return label
 
 
@@ -304,32 +303,32 @@ def clear_controls(sheet):
         forms.removeByIndex(0)
 
 
-def get_form(doc, sheet):
-    forms = sheet.DrawPage.Forms
-    if forms.Count == 0:
-        f = doc.createInstance("com.sun.star.form.component.Form")
-        f.Name = "InputForms"
-        forms.insertByIndex(0, f)
-    return forms.getByIndex(0)
-
-
-def add_button(doc, sheet, form, name, label, anchor_cell, bg):
-    model = doc.createInstance("com.sun.star.form.component.CommandButton")
-    model.Name = name
-    model.Label = label
-    model.HelpText = label
-    model.BackgroundColor = bg
-    model.TextColor = 0xFFFFFF
-    shape = doc.createInstance("com.sun.star.drawing.ControlShape")
-    shape.setSize(UnoSize(BTN_W, BTN_H))
+def add_button(doc, sheet, name, label, anchor_cell, bg, macro):
+    """Clickable 'button' = rounded RectangleShape with an OnClick script.
+    NOT a form control: the ODS writer silently DROPS form-control shapes on
+    RTL sheets (the button models survive but their draw:control elements
+    don't), so real CommandButtons vanish on the next open. Draw shapes
+    serialize fine, events included. Also: never set shape.Anchor to a cell —
+    that corrupts ODS serialization and hangs doc.store()."""
+    shp = doc.createInstance("com.sun.star.drawing.RectangleShape")
+    shp.Name = name
+    sheet.DrawPage.add(shp)
+    shp.setSize(UnoSize(BTN_W, BTN_H))
     pos = anchor_cell.Position
-    shape.setPosition(UnoPoint(pos.X, pos.Y))
-    shape.setControl(model)
-    sheet.DrawPage.add(shape)
-    # NOTE: do NOT set shape.Anchor to a cell — anchoring many form-control shapes
-    # to cells corrupts ODS serialization and hangs doc.store(). The header merge
-    # (below) keeps titles from overflowing, so columns don't need resizing anyway.
-    return model
+    shp.setPosition(UnoPoint(pos.X, pos.Y))
+    shp.FillColor = bg
+    shp.LineColor = 0x1F2D3D
+    shp.CornerRadius = 150
+    shp.setString(label)
+    shp.CharColor = 0xFFFFFF
+    shp.CharWeight = 150
+    shp.CharHeight = 10
+    ev = (_pv("EventType", "Script"),
+          _pv("Script", "vnd.sun.star.script:KahataynForms.Engine.%s"
+                        "?language=Basic&location=document" % macro))
+    uno.invoke(shp.Events, "replaceByName",
+               ("OnClick", uno.Any("[]com.sun.star.beans.PropertyValue", ev)))
+    return shp
 
 
 def money_key(doc):
@@ -497,7 +496,7 @@ Sub SetStatus(sSheet As String, sMsg As String)
     o = SheetByName(sSheet)
     If IsNull(o) Then Exit Sub
     st = o.getCellByPosition(0, 1)
-    st.setString("Last saved: " & sMsg & "    " & NowStr())
+    st.setString("آخر عملية: " & sMsg & "    " & NowStr())
     st.CharColor = RGB(39, 174, 96)
     st.CharWeight = com.sun.star.awt.FontWeight.BOLD
 End Sub
@@ -577,7 +576,9 @@ Sub SubmitForm(sKey As String)
     Next i
 
     AppendAudit sTable, sId, act
-    SetStatus sInSheet, sTable & " " & act & " (id " & sId & ")"
+    Dim actAr As String
+    If act = "added" Then actAr = "تمت الإضافة إلى" Else actAr = "تم التحديث في"
+    SetStatus sInSheet, actAr & " " & sTable & " (المعرف " & sId & ")"
     RefreshView()
     Exit Sub
 FailSave:
@@ -640,7 +641,7 @@ Sub DeleteRecord(sKey As String)
     AppendAudit sTable, sId, "delete"
     oT.getRows().removeByIndex(nRow, 1)
     oIn.getCellByPosition(idC, idR).setString("")
-    SetStatus sInSheet, sTable & " deleted (id " & sId & ")"
+    SetStatus sInSheet, "تم الحذف من " & sTable & " (المعرف " & sId & ")"
     RefreshView()
     Exit Sub
 FailDel:
@@ -1321,6 +1322,70 @@ Sub Open_Event(Optional oEvent)
     RefreshView()
 End Sub
 
+' ---------- per-sheet find: jump to the row or say it does not exist ----------
+Sub FindInSheet()
+    On Error GoTo FailFind
+    Dim oSh As Object, q As String, lq As String, g, r As Long, c As Integer
+    oSh = ThisComponent.CurrentController.ActiveSheet
+    q = Trim(InputBox("اكتب المعرف أو النص الذي تبحث عنه في هذه الورقة:", "بحث في الورقة"))
+    If q = "" Then Exit Sub
+    g = Grid(Canon(oSh.Name))
+    If IsNull(g) Then
+        MsgBox "لا توجد بيانات في هذه الورقة", 48, "Kahatayn"
+        Exit Sub
+    End If
+    lq = LCase(q)
+    If IsNumeric(q) Then
+        For r = 1 To UBound(g)
+            If CStr(g(r)(0)) = q Then GoTo FoundRow
+        Next r
+    End If
+    For r = 1 To UBound(g)
+        For c = 0 To UBound(g(r))
+            If InStr(LCase(CStr(g(r)(c))), lq) > 0 Then GoTo FoundRow
+        Next c
+    Next r
+    MsgBox "لا توجد نتيجة لـ '" & q & "' في هذه الورقة", 48, "Kahatayn"
+    Exit Sub
+FoundRow:
+    ThisComponent.CurrentController.select(oSh.getCellRangeByPosition(0, r, UBound(g(0)), r))
+    Exit Sub
+FailFind:
+    MsgBox "فشل البحث: " & Error$ & "  [سطر " & Erl & "]", 16, "Kahatayn"
+End Sub
+
+' open the search result the operator selected: activate the sheet + select the row
+Sub GoToResult()
+    On Error GoTo FailGo
+    Dim oS As Object, oSel As Object, r As Long, sSheet As String, sId As String
+    Dim oT As Object, tRow As Long
+    oS = SheetByName("search")
+    oSel = ThisComponent.CurrentController.Selection
+    r = oSel.RangeAddress.StartRow
+    If r < 6 Then
+        MsgBox "اختر صف نتيجة من الجدول أولاً ثم اضغط فتح النتيجة", 48, "Kahatayn"
+        Exit Sub
+    End If
+    sSheet = oS.getCellByPosition(0, r).getString()
+    sId = oS.getCellByPosition(1, r).getString()
+    If sSheet = "" Then
+        MsgBox "لا توجد نتيجة في هذا الصف", 48, "Kahatayn"
+        Exit Sub
+    End If
+    oT = SheetByName(sSheet)
+    If IsNull(oT) Then
+        MsgBox "الورقة غير موجودة: " & sSheet, 16, "Kahatayn"
+        Exit Sub
+    End If
+    ThisComponent.CurrentController.setActiveSheet(oT)
+    tRow = FindRowById(oT, sId)
+    If tRow < 0 Then tRow = 0
+    ThisComponent.CurrentController.select(oT.getCellRangeByPosition(0, tRow, LastCol(oT), tRow))
+    Exit Sub
+FailGo:
+    MsgBox "تعذر فتح النتيجة: " & Error$ & "  [سطر " & Erl & "]", 16, "Kahatayn"
+End Sub
+
 ' ---------- deep search across every data sheet ----------
 Sub SearchAll()
     On Error GoTo FailSearch
@@ -1439,11 +1504,9 @@ def set_input_validation(cell, ftype, target, options):
 def render_sheet(doc, sheet, sheet_name, spec, keys, meta, meta_row):
     sheet.getCellRangeByName("A1:BZ400").merge(False)   # drop merges from a prior build
     tc = sheet.getCellByPosition(0, 0)
-    tc.setString("كهاتين — %s   |   Kahatayn — Data Entry"
-                 % INPUT_TITLE_AR.get(sheet_name, sheet_name))
+    tc.setString("كهاتين — %s" % INPUT_TITLE_AR.get(sheet_name, sheet_name))
     tc.CharWeight = 150
     tc.CharHeight = 13
-    form = get_form(doc, sheet)
     band_top = 2
     for band_start in range(0, len(keys), FORMS_PER_BAND):
         band = keys[band_start:band_start + FORMS_PER_BAND]
@@ -1454,18 +1517,18 @@ def render_sheet(doc, sheet, sheet_name, spec, keys, meta, meta_row):
             lc = slot * SLOT_COLS
             ic = lc + 1
             h = sheet.getCellByPosition(lc, band_top)
-            h.setString("%s | %s" % (f["title_ar"], f["title_en"]))
+            h.setString(f["title_ar"])
             h.CellBackColor = HEADER_BG
             h.CharColor = 0xFFFFFF
             h.CharWeight = 150
             h.IsTextWrapped = True
-            # span the header across label+input so long bilingual titles fit
+            # span the header across label+input so long titles fit
             sheet.getCellRangeByPosition(lc, band_top, ic, band_top).merge(True)
-            rows = [("id", "المعرف — تحميل/تعديل/حذف | id", "id", "", 0, None)]
+            rows = [("id", "المعرف — تحميل/تعديل/حذف", "id", "", 0, None)]
             for fld in fields:
                 if (key, fld["name"]) in COMPUTED_FIELDS:
                     continue                       # engine computes it; never typed
-                rows.append((fld["name"], "%s | %s" % (fld["label_ar"], fld["label_en"]),
+                rows.append((fld["name"], fld["label_ar"],
                              fld["type"], fld.get("target", ""),
                              1 if fld.get("required") else 0, fld.get("options")))
             for i, (fname, label, ftype, target, required, options) in enumerate(rows):
@@ -1486,14 +1549,14 @@ def render_sheet(doc, sheet, sheet_name, spec, keys, meta, meta_row):
                 meta_row += 1
             btn_row = band_top + 1 + len(rows)
             # 2x2 grid; second row +2 so the 7mm-tall buttons don't overlap
-            add_button(doc, sheet, form, "btn_load_" + key, "تحميل | Load",
-                       sheet.getCellByPosition(lc, btn_row), 0x2980B9)
-            add_button(doc, sheet, form, "btn_save_" + key, "حفظ | Save",
-                       sheet.getCellByPosition(ic, btn_row), 0x27AE60)
-            add_button(doc, sheet, form, "btn_clear_" + key, "مسح | Clear",
-                       sheet.getCellByPosition(lc, btn_row + 2), CLEAR_BG)
-            add_button(doc, sheet, form, "btn_del_" + key, "⚠ حذف | Delete",
-                       sheet.getCellByPosition(ic, btn_row + 2), 0xC0392B)
+            add_button(doc, sheet, "btn_load_" + key, "تحميل",
+                       sheet.getCellByPosition(lc, btn_row), 0x2980B9, "Load_" + key)
+            add_button(doc, sheet, "btn_save_" + key, "حفظ",
+                       sheet.getCellByPosition(ic, btn_row), 0x27AE60, "Save_" + key)
+            add_button(doc, sheet, "btn_clear_" + key, "مسح",
+                       sheet.getCellByPosition(lc, btn_row + 2), CLEAR_BG, "Clear_" + key)
+            add_button(doc, sheet, "btn_del_" + key, "⚠ حذف",
+                       sheet.getCellByPosition(ic, btn_row + 2), 0xC0392B, "Del_" + key)
             max_rows = max(max_rows, len(rows))
         band_top = band_top + 1 + max_rows + 5   # room for the two button rows
     # widths
@@ -1502,34 +1565,63 @@ def render_sheet(doc, sheet, sheet_name, spec, keys, meta, meta_row):
         cols.getByIndex(slot * SLOT_COLS).Width = 5200
         cols.getByIndex(slot * SLOT_COLS + 1).Width = 4200
         cols.getByIndex(slot * SLOT_COLS + 2).Width = 500
-    return meta_row, form
+    return meta_row
 
 
-def wire_buttons(form):
-    for i in range(form.Count):
-        nm = form.getByIndex(i).Name
-        macro = None
-        if nm.startswith("btn_save_"):
-            macro = "Save_" + nm[len("btn_save_"):]
-        elif nm.startswith("btn_del_"):
-            macro = "Del_" + nm[len("btn_del_"):]
-        elif nm.startswith("btn_clear_"):
-            macro = "Clear_" + nm[len("btn_clear_"):]
-        elif nm.startswith("btn_load_"):
-            macro = "Load_" + nm[len("btn_load_"):]
-        elif nm == "btn_refresh":
-            macro = "RefreshView"
-        elif nm == "btn_search":
-            macro = "SearchAll"
-        if not macro:
+def ensure_zebra_style(doc):
+    styles = doc.getStyleFamilies().getByName("CellStyles")
+    if not styles.hasByName("KahataynZebra"):
+        st = doc.createInstance("com.sun.star.style.CellStyle")
+        styles.insertByName("KahataynZebra", st)
+    styles.getByName("KahataynZebra").setPropertyValue("CellBackColor", 0xEAF2F8)
+
+
+def style_db_sheets(doc):
+    """Readability pass over the DB/lookup sheets: styled frozen header row,
+    zebra row banding, auto-fit columns, and a per-sheet find button."""
+    app = {"view_dashboards", "input_dashboards", "search", "guide",
+           "_form_meta", "_view_meta", "_fk_meta", "_id_seq"}
+    ensure_zebra_style(doc)
+    ctrl = doc.getCurrentController()
+    op_formula = uno.Enum("com.sun.star.sheet.ConditionOperator", "FORMULA")
+    for nm in list(doc.getSheets().ElementNames):
+        eng = _canon(nm)
+        if eng in app or eng.startswith("input_") or eng.startswith("_"):
             continue
-        ev = ScriptEventDescriptor()
-        ev.ListenerType = "XActionListener"
-        ev.EventMethod = "actionPerformed"
-        ev.ScriptType = "Script"
-        ev.ScriptCode = ("vnd.sun.star.script:KahataynForms.Engine.%s"
-                         "?language=Basic&location=document") % macro
-        form.registerScriptEvent(i, ev)
+        sh = doc.getSheets().getByName(nm)
+        cur = sh.createCursor()
+        cur.gotoEndOfUsedArea(False)
+        lastc = cur.RangeAddress.EndColumn
+        hdr = sh.getCellRangeByPosition(0, 0, lastc, 0)
+        hdr.CellBackColor = HEADER_BG
+        hdr.CharColor = 0xFFFFFF
+        hdr.CharWeight = 150
+        for c in range(lastc + 1):
+            sh.getColumns().getByIndex(c).OptimalWidth = True
+        band = sh.getCellRangeByPosition(0, 1, lastc, 1999)
+        cf = band.ConditionalFormat
+        cf.clear()
+        cf.addNew((_pv("Operator", op_formula),
+                   _pv("Formula1", "ISEVEN(ROW())"),
+                   _pv("StyleName", "KahataynZebra")))
+        band.ConditionalFormat = cf
+        # find button + frozen header
+        old = None
+        try:
+            old = sh.DrawPage
+            for i in range(old.Count - 1, -1, -1):
+                shp = old.getByIndex(i)
+                if getattr(shp, "Name", "") == "btn_find_" + eng:
+                    old.remove(shp)
+        except Exception:
+            pass
+        add_button(doc, sh, "btn_find_" + eng, "بحث",
+                   sh.getCellByPosition(lastc + 2, 0), 0x2980B9, "FindInSheet")
+        try:
+            ctrl.setActiveSheet(sh)
+            ctrl.freezeAtPosition(0, 1)
+        except Exception:
+            pass
 
 
 # ============================================================ charts
@@ -1580,7 +1672,7 @@ def build_view(doc):
         kind = entry[0]
         if kind == "title":
             c = v.getCellByPosition(1, row)
-            c.setString(arfirst(entry[1]))
+            c.setString(aronly(entry[1]))
             c.CharWeight = 150
             c.CharHeight = 16
             c.CharColor = 0xFFFFFF
@@ -1593,13 +1685,13 @@ def build_view(doc):
             c.CharColor = 0xFFFFFF
         elif kind == "section":
             c = v.getCellByPosition(1, row)
-            c.setString(arfirst(entry[1]))
+            c.setString(aronly(entry[1]))
             c.CharWeight = 150
             c.CharColor = 0xFFFFFF
             c.CellBackColor = HEADER_BG
         elif kind == "metric":
             key, label = entry[1], entry[2]
-            v.getCellByPosition(1, row).setString(arfirst(label))
+            v.getCellByPosition(1, row).setString(aronly(label))
             vc = v.getCellByPosition(2, row)
             vc.CharWeight = 150
             if mk is not None and key in MONEY_METRICS:
@@ -1615,15 +1707,13 @@ def build_view(doc):
     # ---- monthly in/out trend table (RefreshView fills the values) ----
     row += 1
     c = v.getCellByPosition(1, row)
-    c.setString("آخر %d أشهر (د.ل)   |   LAST %d MONTHS (LYD)"
-                % (TREND_MONTHS, TREND_MONTHS))
+    c.setString("آخر %d أشهر (د.ل)" % TREND_MONTHS)
     c.CharWeight = 150
     c.CharColor = 0xFFFFFF
     c.CellBackColor = HEADER_BG
     row += 1
     trend_hdr = row
-    for j, h in enumerate(["الشهر | Month", "تبرعات | In",
-                           "مصروفات منفذة | Out"]):
+    for j, h in enumerate(["الشهر", "تبرعات واردة", "مصروفات منفذة"]):
         hc = v.getCellByPosition(1 + j, row)
         hc.setString(h)
         hc.CharWeight = 150
@@ -1650,30 +1740,28 @@ def build_view(doc):
     # rects live in RTL coordinate space (1-based A1 rows = 0-based row + 1)
     add_view_chart(v, "chart_spons",
                    "B%d:C%d" % (mrows["spons_yearly"] + 1, mrows["spons_onetime"] + 1),
-                   5, 3, "الكفالات حسب النوع | Sponsorships by type")
+                   5, 3, "الكفالات حسب النوع")
     add_view_chart(v, "chart_family",
                    "B%d:C%d" % (mrows["fam_active"] + 1, mrows["fam_completed"] + 1),
-                   5, 18, "الأسر حسب الحالة | Families by status")
+                   5, 18, "الأسر حسب الحالة")
     add_view_chart(v, "chart_method",
                    "B%d:C%d" % (mrows["cash"] + 1, mrows["bank_transfer"] + 1),
-                   5, 33, "التبرعات حسب الطريقة | Donations by method")
+                   5, 33, "التبرعات حسب الطريقة")
     add_view_chart(v, "chart_trend",
                    "B%d:D%d" % (trend_hdr + 1, trend_start + TREND_MONTHS),
-                   5, 48, "الوارد والصادر شهرياً | Monthly in/out",
+                   5, 48, "الوارد والصادر شهرياً",
                    columns=True, col_headers=True)
     for a1 in ("B1:H1", "B2:H2"):
         v.getCellRangeByName(a1).merge(False)
         v.getCellRangeByName(a1).merge(True)
     # signpost so the charts (placed beside the metric table) get discovered
     sp = v.getCellByPosition(1, 2)
-    sp.setString("الرسوم البيانية بجانب هذا الجدول ←   |   charts sit beside this table")
+    sp.setString("الرسوم البيانية بجانب هذا الجدول ←")
     sp.CharColor = 0x5D6D7E
 
     # Refresh button (top-right)
-    form = get_form(doc, v)
-    add_button(doc, v, form, "btn_refresh", "تحديث | Refresh",
-               v.getCellByPosition(4, 1), 0x2980B9)
-    wire_buttons(form)
+    add_button(doc, v, "btn_refresh", "تحديث",
+               v.getCellByPosition(4, 1), 0x2980B9, "RefreshView")
 
 
 def build_search(doc):
@@ -1685,40 +1773,50 @@ def build_search(doc):
     clear_cells(s)
     s.getCellRangeByName("A1:H1").merge(False)
     t = s.getCellByPosition(0, 0)
-    t.setString("بحث شامل في كل البيانات   |   Deep Search across all data")
+    t.setString("بحث شامل في كل البيانات")
     t.CharWeight = 150
     t.CharHeight = 15
     t.CharColor = 0xFFFFFF
     t.CellBackColor = TITLE_BG
     s.getCellRangeByName("A1:H1").merge(True)
     lbl = s.getCellByPosition(0, 2)
-    lbl.setString("كلمة البحث | Search term")
+    lbl.setString("كلمة البحث")
     lbl.CharWeight = 150
-    s.getCellByPosition(1, 2).CellBackColor = INPUT_BG        # B3 = the query box
+    qb = s.getCellByPosition(1, 2)                            # B3 = the query box
+    qb.CellBackColor = INPUT_BG
     st = s.getCellByPosition(1, 3)                            # B4 = status line
-    st.setString("اكتب كلمة واضغط بحث  |  Type a term and click Search")
+    st.setString("اكتب كلمة واضغط بحث — ثم اختر صف نتيجة واضغط فتح النتيجة")
     st.CharColor = 0x5D6D7E
-    for i, h in enumerate(["الورقة | Sheet", "المعرف | id", "العمود | Column", "القيمة | Value"]):
+    for i, h in enumerate(["الورقة", "المعرف", "العمود", "القيمة"]):
         c = s.getCellByPosition(i, 5)                         # header row (results below)
         c.setString(h)
         c.CharWeight = 150
         c.CellBackColor = HEADER_BG
         c.CharColor = 0xFFFFFF
-    form = get_form(doc, s)
-    add_button(doc, s, form, "btn_search", "بحث | Search", s.getCellByPosition(2, 2), 0x2980B9)
-    wire_buttons(form)
+    add_button(doc, s, "btn_search", "بحث", s.getCellByPosition(2, 2), 0x2980B9, "SearchAll")
+    add_button(doc, s, "btn_goto", "فتح النتيجة", s.getCellByPosition(3, 2), 0x27AE60, "GoToResult")
+    # zebra on the result area for readability
+    ensure_zebra_style(doc)
+    band = s.getCellRangeByPosition(0, 6, 3, 600)
+    cf = band.ConditionalFormat
+    cf.clear()
+    cf.addNew((_pv("Operator", uno.Enum("com.sun.star.sheet.ConditionOperator", "FORMULA")),
+               _pv("Formula1", "ISEVEN(ROW())"),
+               _pv("StyleName", "KahataynZebra")))
+    band.ConditionalFormat = cf
     for i, w in enumerate((4400, 3000, 4400, 12000)):
         s.getColumns().getByIndex(i).Width = w
 
 
 GUIDE_LINES = [
-    ("تحميل | Load", "اكتب المعرف أو الرمز أو الاسم في خانة المعرف ثم اضغط تحميل لجلب السجل وتعديله  |  type an id, code or name in the id cell, click Load, edit, then Save"),
-    ("حفظ | Save", "معرف فارغ = سجل جديد (بعد تأكيد) — معرف معبأ = تعديل السجل، الخانات الفارغة لا تتغير  |  blank id = new record (confirmed), filled id = update; blank fields stay unchanged"),
-    ("مسح | Clear", "يفرغ خانات النموذج فقط، لا يحذف شيئاً  |  blanks the form cells only, deletes nothing"),
-    ("⚠ حذف | Delete", "حذف نهائي بعد تأكيد — يُمنع إذا كان السجل مستخدماً في جداول أخرى  |  permanent after confirm; blocked while other tables reference the record"),
-    ("الاستحقاق | Eligibility", "يُحسب تلقائياً: صافي دخل الأسرة ≤ الحد في ورقة eligibility_criteria (عدّل الحد هناك)  |  computed automatically: net income ≤ the threshold in eligibility_criteria (edit it there)"),
-    ("لوحة المؤشرات | Dashboard", "تتحدث تلقائياً عند كل حفظ وعند فتح الملف؛ الرسوم البيانية بجانب جدول المؤشرات  |  refreshes on every save and on open; charts sit beside the metric table"),
-    ("تنبيه | Note", "أدخل وعدّل عبر النماذج لا مباشرة في أوراق البيانات — التعديل المباشر لا يُحدّث اللوحة ولا يتحقق من الروابط  |  enter/edit through the forms, not directly in the data sheets"),
+    ("تحميل", "اكتب المعرف أو الرمز أو الاسم في خانة المعرف ثم اضغط تحميل لجلب السجل وتعديله ثم احفظ"),
+    ("حفظ", "معرف فارغ = سجل جديد (بعد تأكيد) — معرف معبأ = تعديل السجل، والخانات الفارغة لا تتغير"),
+    ("مسح", "يفرغ خانات النموذج فقط، لا يحذف شيئاً"),
+    ("⚠ حذف", "حذف نهائي بعد تأكيد — يُمنع إذا كان السجل مستخدماً في جداول أخرى"),
+    ("بحث", "زر بحث في كل ورقة بيانات ينقلك إلى الصف المطلوب، وورقة البحث الشامل تبحث في كل الأوراق — اختر صف نتيجة واضغط فتح النتيجة"),
+    ("الاستحقاق", "يُحسب تلقائياً: صافي دخل الأسرة ≤ الحد المكتوب في ورقة eligibility_criteria (عدّل الحد هناك)"),
+    ("لوحة المؤشرات", "تتحدث تلقائياً عند كل حفظ وعند فتح الملف؛ الرسوم البيانية بجانب جدول المؤشرات"),
+    ("تنبيه", "أدخل وعدّل عبر النماذج لا مباشرة في أوراق البيانات — التعديل المباشر لا يُحدّث اللوحة ولا يتحقق من الروابط"),
 ]
 
 
@@ -1727,7 +1825,7 @@ def build_guide(doc):
     clear_controls(g)
     clear_cells(g)
     t = g.getCellByPosition(0, 0)
-    t.setString("دليل الاستخدام   |   How to use this workbook")
+    t.setString("دليل الاستخدام")
     t.CharWeight = 150
     t.CharHeight = 15
     t.CharColor = 0xFFFFFF
@@ -1851,8 +1949,7 @@ def build_app():
         s = get_or_add_sheet(doc, sheet_name)
         clear_controls(s)
         clear_cells(s)
-        meta_row, form = render_sheet(doc, s, sheet_name, spec, keys, meta, meta_row)
-        wire_buttons(form)
+        meta_row = render_sheet(doc, s, sheet_name, spec, keys, meta, meta_row)
     meta.IsVisible = False
 
     # keep the input tabs together: family sheet right after input_dashboards
@@ -1869,6 +1966,7 @@ def build_app():
     build_search(doc)
     build_guide(doc)
     bilingualize_db_sheets(doc)                 # DB sheet tabs + headers -> bilingual
+    style_db_sheets(doc)                        # readable tables + per-sheet find
     for eng, ar in (("view_dashboards", SHEET_AR["view_dashboards"]),
                     ("search", SHEET_AR["search"]),
                     ("input_dashboards", "الإدخال الرئيسي")):
