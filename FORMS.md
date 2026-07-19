@@ -27,27 +27,49 @@ reads them back into a canonical `{column: value}` dict (link dropdowns shown as
 `id — name` are parsed back to the id). Wired to the existing `repo/` backends
 (SQLite / XLSX / ODS) and `service/` (auth, i18n, PDF, backup).
 
-## 3. LibreOffice ODS — APSO Python macros
+## 3. LibreOffice ODS — self-contained sheet app (embedded Basic)
 
-Two macro files:
-- `mini_db/kahatayn_spec_forms.py` — generic spec-driven **Add** macros, one entry
-  point per form (`form_person`, `form_orphan`, …). Each prompts field-by-field
-  (showing valid options for select/link fields), validates, and appends a row to
-  the correct canonical sheet.
-- `mini_db/kahatayn_dashboard.py` — `build_dashboard()` (re)builds the
-  `input_dashboards` sheet into a bilingual launcher: title, instructions, grouped
-  section headers, and **one push-button per form**, each auto-wired to its
-  `form_*` macro. Idempotent — re-run it any time to refresh the buttons.
+`main.ods` is a working data-entry app: **no APSO, no external scripts, no network.**
+An embedded Basic library **`KahataynForms.Engine`** (stored inside the document) drives
+everything, built by `tools/build_input_forms.py`.
 
-**Deploy (on your machine — macros can't run in the sandbox):**
-1. Install the **APSO** extension for LibreOffice.
-2. Copy **both** macro files to the LibreOffice user scripts folder:
-   - Windows: `%APPDATA%\LibreOffice\4\user\Scripts\python\`
-   - Linux: `~/.config/libreoffice/4/user/Scripts/python/`
-3. Open `main.ods`, then run once: *Tools > Macros > Organize Python Macros (APSO)
-   > kahatayn_dashboard > build_dashboard*. The buttons appear on
-   `input_dashboards`; click any to open its entry form. (No manual button
-   assignment needed — `build_dashboard` wires them for you.)
+**What's in the workbook**
+- Three **input sheets**, each mapping its forms to the canonical entity tables
+  (domain split, set by `SHEET_ASSIGN` in `tools/build_input_forms.py`):
+  - `input_dashboards` — Person, Contact, Bank Account, Family, Representative,
+    Orphan, Volunteer, Assessment
+  - `input_Donor-التبرع` — Donor, Donation, Sponsorship, Disbursement
+  - `input_Utility-المرفقات` — Document
+- Each form is a bilingual (EN/AR) block with an `id` row and two buttons —
+  **Save | حفظ** and **Delete | حذف**:
+  - **Save**, `id` blank → insert a new row (fresh id); `id` filled → update that
+    row (blank fields are left unchanged).
+  - **Delete** → remove the row with that `id` (asks to confirm first).
+  - **Link fields** accept the target's numeric id, its code (`donor_code` /
+    `family_code` / `volunteer_code`) or, for a person, `First Last` — resolved to
+    the id automatically. An unresolvable link is **rejected**, never stored wrong.
+- **`view_dashboards`** — facts (counts, money totals, breakdowns) are computed by the
+  Basic sub `RefreshView()` and written as **plain values (no charts, no formulas)**.
+  It refreshes after every Save/Delete, on document open (`OnLoad`), and via the
+  **Refresh | تحديث** button.
+- Hidden `_form_meta` and `_view_meta` sheets drive the engine (don't edit by hand).
 
-The macros locate `exports/forms_spec.json` relative to the open workbook, so keep
-the repo layout intact.
+**Rebuild it** (idempotent — re-run after editing `forms_spec.json` or `SHEET_ASSIGN`):
+1. Start LibreOffice listening on a socket:
+   `soffice --calc --accept="socket,host=localhost,port=2002;urp;" main.ods`
+2. Regenerate with LibreOffice's own Python (it has the `uno` runtime):
+   `"C:\LibreOffice\program\python.exe" tools/build_input_forms.py`
+
+**Enable macros once** — the workbook contains macros, so LibreOffice prompts to enable
+them on open. To stop the prompt, add the project folder as a **Trusted Location**:
+*Tools ▸ Options ▸ Security ▸ Macro Security ▸ Trusted Sources ▸ Trusted File
+Locations ▸ Add…* → select the repo folder. (Or set Macro Security to *Medium* and
+click **Enable Macros** each open.)
+
+**Build order:** `tools/build_canonical_ods.py` rewrites `main.ods` from the schema via
+pandas and **drops the macros, buttons, dashboard values and hidden sheets**. Always run
+it FIRST (schema reset), then `tools/build_input_forms.py` to re-apply the app.
+
+> The older APSO-Python path (`mini_db/kahatayn_spec_forms.py`,
+> `mini_db/kahatayn_dashboard.py`) is superseded by this embedded-Basic app and is no
+> longer needed for the ODS front-end.

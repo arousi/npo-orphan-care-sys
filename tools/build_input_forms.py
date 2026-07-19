@@ -1,0 +1,977 @@
+# -*- coding: utf-8 -*-
+"""
+build_app() — regenerate main.ods into a self-contained LibreOffice "sheet app".
+
+Runs as a UNO client against a LibreOffice listening on port 2002
+(soffice --calc --accept="socket,host=localhost,port=2002;urp;").
+Invoke with LibreOffice's bundled Python:
+
+    "C:\\Program Files\\LibreOffice\\program\\python.exe" tools/build_input_forms.py
+
+Idempotent. It (re)builds, from exports/forms_spec.json:
+  * three input sheets (domain split via SHEET_ASSIGN), each form = optional id row
+    (for edit/delete) + fields + Save/Delete buttons, mapping to its canonical table;
+  * a hidden `_form_meta` [form_key, field, table, in_sheet, ftype, in_row, in_col,
+    fk_target, required] that drives the engine;
+  * `view_dashboards` with NO charts — facts computed by the macro RefreshView() and
+    written as plain values; layout/rows live in VIEW_ROWS + hidden `_view_meta`;
+  * an embedded Basic library `KahataynForms.Engine` (SubmitForm/DeleteRecord/RefreshView/
+    ResolveFK/WriteTyped/Open_Event + Save_<key>/Del_<key> wrappers);
+  * button wiring + the document `OnLoad` event -> RefreshView.
+
+NOTE ON PIPELINE ORDER: tools/build_canonical_ods.py rewrites main.ods via pandas and
+DROPS all of the above (macros, buttons, charts, formatting, _form_meta/_view_meta). Run
+build_canonical_ods.py FIRST (schema reset), then this. Never the reverse.
+"""
+import os
+import sys
+import json
+import uno
+from com.sun.star.script import ScriptEventDescriptor
+from com.sun.star.awt import Size as UnoSize
+from com.sun.star.awt import Point as UnoPoint
+from com.sun.star.beans import PropertyValue
+from com.sun.star.lang import Locale
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SPEC = os.path.join(HERE, "..", "exports", "forms_spec.json")
+
+# ---- form -> input sheet (domain split; edit here to move a form) ----
+DEFAULT_SHEET = "input_dashboards"
+SHEET_ASSIGN = {
+    "person": "input_dashboards", "contact": "input_dashboards",
+    "bank_account": "input_dashboards", "family": "input_dashboards",
+    "representative": "input_dashboards", "orphan": "input_dashboards",
+    "volunteer": "input_dashboards", "assessment": "input_dashboards",
+    "donor": "input_Donor-التبرع", "donation": "input_Donor-التبرع",
+    "sponsorship": "input_Donor-التبرع", "disbursement": "input_Donor-التبرع",
+    "document": "input_Utility-المرفقات",
+}
+
+# ---- Arabic names for DB sheet tabs (+ a couple of app sheets) ----
+SHEET_AR = {
+    "cities": "المدن", "schools": "المدارس", "banks": "المصارف",
+    "bank_branches": "فروع المصارف", "deposit_types": "أنواع الإيداع",
+    "document_types": "أنواع المستندات", "sponsorship_types": "أنواع الكفالة",
+    "eligibility_criteria": "معايير الاستحقاق",
+    "persons": "الأشخاص", "contacts": "جهات الاتصال",
+    "bank_accounts": "الحسابات المصرفية", "families": "الأسر",
+    "representatives": "الممثلون", "family_members": "أفراد الأسرة",
+    "orphans": "الأيتام", "donors": "المتبرعون", "volunteers": "المتطوعون",
+    "volunteer_activities": "أنشطة المتطوعين", "employees": "الموظفون",
+    "system_users": "مستخدمو النظام", "sponsorships": "الكفالات",
+    "donations": "التبرعات", "disbursements": "المصروفات",
+    "assessments": "التقييمات", "documents": "المستندات", "audit_log": "سجل التدقيق",
+    "view_dashboards": "لوحة المؤشرات", "search": "بحث شامل",
+}
+
+# ---- Arabic labels for DB columns (matched by English name / token) ----
+COL_AR = {
+    "id": "المعرف", "name": "الاسم", "location": "الموقع", "city_id": "المدينة",
+    "bank_id": "المصرف", "bank_branch_id": "الفرع", "is_recurring": "متكرر",
+    "max_children": "أقصى عدد أطفال", "max_net_income": "أقصى صافي دخل",
+    "min_amount": "أدنى مبلغ", "max_amount": "أقصى مبلغ",
+    "first_name": "الاسم الأول", "middle_name": "الاسم الأوسط", "last_name": "اللقب",
+    "gender": "الجنس", "birth_date": "تاريخ الميلاد", "national_id": "الرقم الوطني",
+    "created_at": "تاريخ الإنشاء", "updated_at": "تاريخ التحديث", "person_id": "الشخص",
+    "primary_phone": "الهاتف الأساسي", "phone2": "هاتف آخر", "whatsapp": "واتساب",
+    "email": "البريد الإلكتروني", "address": "العنوان", "number": "رقم الحساب",
+    "iban": "الآيبان", "family_code": "رمز الأسرة", "status": "الحالة", "notes": "ملاحظات",
+    "family_id": "الأسرة", "role": "الصفة", "school_id": "المدرسة",
+    "health_status": "الحالة الصحية", "is_adult": "بالغ", "is_active": "نشِط",
+    "assigned_volunteer_id": "المتطوع المسؤول", "donor_code": "رمز المتبرع",
+    "donor_type": "نوع المتبرع", "join_date": "تاريخ الانضمام",
+    "volunteer_code": "رمز المتطوع", "specialization": "التخصص",
+    "activity_type": "نوع النشاط", "description": "الوصف", "activity_date": "تاريخ النشاط",
+    "hours_spent": "عدد الساعات", "username": "اسم المستخدم", "password_hash": "كلمة المرور",
+    "last_login": "آخر دخول", "orphan_id": "اليتيم", "donor_id": "المتبرع",
+    "volunteer_id": "المتطوع", "sponsorship_type_id": "نوع الكفالة",
+    "start_date": "تاريخ البداية", "end_date": "تاريخ النهاية", "amount": "المبلغ",
+    "currency": "العملة", "deposit_type_id": "نوع الإيداع", "reference": "الرقم المرجعي",
+    "date": "التاريخ", "sponsorship_id": "الكفالة", "donation_id": "التبرع",
+    "payment_date": "تاريخ الدفع", "method": "طريقة الدفع", "reference_number": "الرقم المرجعي",
+    "rep_id": "الممثل", "salary": "المرتب", "side_income": "دخل جانبي",
+    "gov_support_daman": "مرتب الضمان", "gov_support_tadamun": "مرتب التضامن",
+    "gov_support_child": "مرتب الطفل", "rent": "الإيجار", "utilities": "المرافق",
+    "food": "الغذاء", "education": "التعليم", "health": "الصحة",
+    "other_expenses": "مصاريف أخرى", "is_accepted": "مقبولة", "document_type_id": "نوع المستند",
+    "owner_type": "نوع المالك", "owner_id": "معرف المالك", "path": "المسار",
+    "issue_date": "تاريخ الإصدار", "expiry_date": "تاريخ الانتهاء", "table_name": "الجدول",
+    "record_id": "معرف السجل", "action": "الإجراء", "reason": "السبب",
+    "by_user": "المستخدم", "at": "الوقت",
+}
+
+# ---- view_dashboards layout (single source; _view_meta records the rows) ----
+VIEW_ROWS = [
+    ("title", "Kahatayn  -  Orphan Care Dashboard   |   كهاتين - لوحة رعاية الأيتام"),
+    ("refresh",),                      # macro writes the 'Refreshed:' line here
+    ("blank",),
+    ("section", "KEY FIGURES   |   مؤشرات رئيسية"),
+    ("metric", "families", "Families   |   الأسر"),
+    ("metric", "orphans", "Orphans (total)   |   الأيتام (الإجمالي)"),
+    ("metric", "orphans_active", "   active   |   النشطون"),
+    ("metric", "orphans_adults", "   adults   |   البالغون"),
+    ("metric", "orphans_minors", "   minors   |   القُصّر"),
+    ("metric", "volunteers", "Volunteers   |   المتطوعون"),
+    ("metric", "donors", "Donors   |   المتبرعون"),
+    ("metric", "active_sponsorships", "Active sponsorships   |   الكفالات النشطة"),
+    ("blank",),
+    ("section", "FINANCIAL  (LYD)   |   المالية (د.ل)"),
+    ("metric", "donations_total", "Total donations (in)   |   إجمالي التبرعات"),
+    ("metric", "disbursed_total", "Total disbursed (out)   |   إجمالي المصروفات"),
+    ("metric", "balance", "Balance (in - out)   |   الرصيد"),
+    ("metric", "hh_income", "Household income (assessed)   |   دخل الأسر المقيَّمة"),
+    ("metric", "hh_expenses", "Household expenses (assessed)   |   مصاريف الأسر المقيَّمة"),
+    ("metric", "avg_net", "Avg net income / assessment   |   متوسط صافي الدخل"),
+    ("metric", "families_accepted", "Families accepted   |   الأسر المقبولة"),
+    ("blank",),
+    ("section", "SPONSORSHIPS BY TYPE   |   الكفالات حسب النوع"),
+    ("metric", "spons_yearly", "Yearly   |   سنوية"),
+    ("metric", "spons_monthly", "Monthly   |   شهرية"),
+    ("metric", "spons_onetime", "One-time   |   مرة واحدة"),
+    ("blank",),
+    ("section", "FAMILIES BY STATUS   |   الأسر حسب الحالة"),
+    ("metric", "fam_active", "Active   |   نشطة"),
+    ("metric", "fam_inactive", "Inactive   |   غير نشطة"),
+    ("metric", "fam_completed", "Completed   |   مكتملة"),
+    ("blank",),
+    ("section", "DONATIONS BY METHOD (LYD)   |   التبرعات حسب الطريقة"),
+    ("metric", "cash", "Cash   |   نقداً"),
+    ("metric", "bank_transfer", "Bank transfer   |   تحويل مصرفي"),
+]
+MONEY_METRICS = {"donations_total", "disbursed_total", "balance", "hh_income",
+                 "hh_expenses", "avg_net", "cash", "bank_transfer"}
+
+FORMS_PER_BAND = 4
+SLOT_COLS = 3
+INPUT_BG = 0xFFFDE7
+HEADER_BG = 0x2980B9
+TITLE_BG = 0x2C3E50
+BTN_W, BTN_H = 3600, 700
+
+REFRESH_URI = ("vnd.sun.star.script:KahataynForms.Engine.RefreshView"
+               "?language=Basic&location=document")
+
+
+# ============================================================ UNO connection
+def connect():
+    local = uno.getComponentContext()
+    resolver = local.ServiceManager.createInstanceWithContext(
+        "com.sun.star.bridge.UnoUrlResolver", local)
+    ctx = resolver.resolve(
+        "uno:socket,host=localhost,port=2002;urp;StarOffice.ComponentContext")
+    desktop = ctx.ServiceManager.createInstanceWithContext(
+        "com.sun.star.frame.Desktop", ctx)
+    for comp in desktop.Components:
+        try:
+            if (comp.supportsService("com.sun.star.sheet.SpreadsheetDocument")
+                    and comp.getURL().endswith("main.ods")):
+                return comp
+        except Exception:
+            pass
+    raise RuntimeError("main.ods is not open in LibreOffice on port 2002.")
+
+
+# ============================================================ sheet helpers
+def _canon(name):
+    """English token of a bilingual 'english | عربي' sheet/column name."""
+    return name.split("|")[0].strip()
+
+
+def get_or_add_sheet(doc, name, pos=None):
+    sheets = doc.getSheets()
+    if sheets.hasByName(name):
+        return sheets.getByName(name)
+    want = _canon(name)                       # find an already-bilingual tab by token
+    for nm in sheets.ElementNames:
+        if _canon(nm) == want:
+            return sheets.getByName(nm)
+    sheets.insertNewByName(name, pos if pos is not None else sheets.getCount())
+    return sheets.getByName(name)
+
+
+def bilingual_tab(doc, english, arabic):
+    """Rename the sheet whose English token == english to 'english | arabic'."""
+    sheets = doc.getSheets()
+    for nm in list(sheets.ElementNames):
+        if _canon(nm) == english:
+            new = "%s | %s" % (english, arabic)
+            if nm != new:
+                sheets.getByName(nm).setName(new)
+            return
+
+
+def bilingualize_db_sheets(doc):
+    """Rename entity/lookup sheet tabs + rewrite their headers bilingual. Skips
+    the app sheets. Idempotent (works on already-bilingual names via the token)."""
+    app = {"view_dashboards", "input_dashboards", "search", "_form_meta", "_view_meta"}
+    sheets = doc.getSheets()
+    for nm in list(sheets.ElementNames):
+        eng = _canon(nm)
+        if eng in app or eng.startswith("input_"):
+            continue
+        sheet = sheets.getByName(nm)
+        cur = sheet.createCursor()
+        cur.gotoEndOfUsedArea(False)
+        for c in range(cur.RangeAddress.EndColumn + 1):
+            cell = sheet.getCellByPosition(c, 0)
+            token = _canon(cell.getString())
+            if token and token in COL_AR:
+                cell.setString("%s | %s" % (token, COL_AR[token]))
+                cell.CharWeight = 150
+        if eng in SHEET_AR:
+            bilingual_tab(doc, eng, SHEET_AR[eng])
+
+
+def clear_cells(sheet, rng="A1:BZ600"):
+    from com.sun.star.sheet.CellFlags import (VALUE, DATETIME, STRING, ANNOTATION,
+                                              FORMULA, HARDATTR, STYLES, OBJECTS, EDITATTR)
+    flags = (VALUE | DATETIME | STRING | ANNOTATION | FORMULA |
+             HARDATTR | STYLES | OBJECTS | EDITATTR)
+    sheet.getCellRangeByName(rng).clearContents(flags)
+
+
+def clear_controls(sheet):
+    dp = sheet.DrawPage
+    while dp.Count > 0:
+        dp.remove(dp.getByIndex(0))
+    forms = dp.Forms
+    while forms.Count > 0:
+        forms.removeByIndex(0)
+
+
+def get_form(doc, sheet):
+    forms = sheet.DrawPage.Forms
+    if forms.Count == 0:
+        f = doc.createInstance("com.sun.star.form.component.Form")
+        f.Name = "InputForms"
+        forms.insertByIndex(0, f)
+    return forms.getByIndex(0)
+
+
+def add_button(doc, sheet, form, name, label, anchor_cell, bg):
+    model = doc.createInstance("com.sun.star.form.component.CommandButton")
+    model.Name = name
+    model.Label = label
+    model.HelpText = label
+    model.BackgroundColor = bg
+    model.TextColor = 0xFFFFFF
+    shape = doc.createInstance("com.sun.star.drawing.ControlShape")
+    shape.setSize(UnoSize(BTN_W, BTN_H))
+    pos = anchor_cell.Position
+    shape.setPosition(UnoPoint(pos.X, pos.Y))
+    shape.setControl(model)
+    sheet.DrawPage.add(shape)
+    # NOTE: do NOT set shape.Anchor to a cell — anchoring many form-control shapes
+    # to cells corrupts ODS serialization and hangs doc.store(). The header merge
+    # (below) keeps titles from overflowing, so columns don't need resizing anyway.
+    return model
+
+
+def money_key(doc):
+    nf = doc.getNumberFormats()
+    loc = Locale()
+    fmt = "#,##0.00"
+    k = nf.queryKey(fmt, loc, False)
+    if k == -1:
+        k = nf.addNew(fmt, loc)
+    return k
+
+
+# ============================================================ embedded Basic
+BASIC_ENGINE = r'''Option Explicit
+
+' English token of a bilingual "english | عربي" name (else the trimmed name).
+Function Canon(sName As String) As String
+    Dim p As Integer
+    p = InStr(sName, "|")
+    If p > 0 Then Canon = Trim(Left(sName, p - 1)) Else Canon = Trim(sName)
+End Function
+
+Function SheetByName(sName As String) As Object
+    Dim oS As Object, nm() As String, i As Integer, want As String
+    oS = ThisComponent.getSheets()
+    If oS.hasByName(sName) Then
+        SheetByName = oS.getByName(sName) : Exit Function
+    End If
+    want = Canon(sName)
+    nm = oS.getElementNames()
+    For i = 0 To UBound(nm)
+        If Canon(nm(i)) = want Then SheetByName = oS.getByName(nm(i)) : Exit Function
+    Next i
+    SheetByName = Nothing
+End Function
+
+Function LastRow(oSheet As Object) As Long
+    Dim oCur As Object
+    oCur = oSheet.createCursor() : oCur.gotoEndOfUsedArea(False)
+    LastRow = oCur.RangeAddress.EndRow
+End Function
+
+Function LastCol(oSheet As Object) As Long
+    Dim oCur As Object
+    oCur = oSheet.createCursor() : oCur.gotoEndOfUsedArea(False)
+    LastCol = oCur.RangeAddress.EndColumn
+End Function
+
+Function HeaderCol(oSheet As Object, sName As String) As Integer
+    Dim i As Integer, n As Integer
+    n = LastCol(oSheet)
+    For i = 0 To n
+        If Canon(oSheet.getCellByPosition(i, 0).getString()) = sName Then HeaderCol = i : Exit Function
+    Next i
+    HeaderCol = -1
+End Function
+
+Function NextId(oSheet As Object) As Long
+    Dim n As Long, r As Long, mx As Double, c As Object
+    n = LastRow(oSheet) : mx = 0
+    For r = 1 To n
+        c = oSheet.getCellByPosition(0, r)
+        If c.getType() = com.sun.star.table.CellContentType.VALUE Then
+            If c.getValue() > mx Then mx = c.getValue()
+        End If
+    Next r
+    NextId = CLng(mx) + 1
+End Function
+
+Function FindRowById(oSheet As Object, sId As String) As Long
+    Dim n As Long, r As Long, c As Object
+    n = LastRow(oSheet)
+    For r = 1 To n
+        c = oSheet.getCellByPosition(0, r)
+        If c.getType() = com.sun.star.table.CellContentType.VALUE Then
+            If CStr(CLng(c.getValue())) = Trim(sId) Then FindRowById = r : Exit Function
+        Else
+            If Trim(c.getString()) = Trim(sId) Then FindRowById = r : Exit Function
+        End If
+    Next r
+    FindRowById = -1
+End Function
+
+Function IsTrue(v) As Boolean
+    Dim s As String
+    If IsNumeric(v) Then IsTrue = (CDbl(v) <> 0) : Exit Function
+    s = LCase(Trim(CStr(v)))
+    IsTrue = (s = "true" Or s = "yes" Or s = "y" Or s = "1" Or s = "x")
+End Function
+
+Function NowStr() As String
+    NowStr = Format(Now(), "YYYY-MM-DD") & " " & Right("0" & Hour(Now()), 2) & ":" & Right("0" & Minute(Now()), 2)
+End Function
+
+' ---- FK resolution: numeric id | persons full-name | code/name column ----
+Function ResolveFK(sTarget As String, sVal As String) As String
+    Dim oT As Object, r As Long, n As Long
+    If sVal = "" Or IsNumeric(sVal) Then ResolveFK = sVal : Exit Function
+    oT = SheetByName(sTarget)
+    If IsNull(oT) Then ResolveFK = sVal : Exit Function
+    n = LastRow(oT)
+    If sTarget = "persons" Then
+        Dim iFirst As Integer, iMid As Integer, iLast As Integer, f1 As String, f2 As String
+        iFirst = HeaderCol(oT, "first_name") : iMid = HeaderCol(oT, "middle_name") : iLast = HeaderCol(oT, "last_name")
+        For r = 1 To n
+            f1 = LCase(Trim(oT.getCellByPosition(iFirst, r).getString() & " " & oT.getCellByPosition(iLast, r).getString()))
+            f2 = LCase(Trim(oT.getCellByPosition(iFirst, r).getString() & " " & oT.getCellByPosition(iMid, r).getString() & " " & oT.getCellByPosition(iLast, r).getString()))
+            If LCase(Trim(sVal)) = f1 Or LCase(Trim(sVal)) = f2 Then ResolveFK = oT.getCellByPosition(0, r).getString() : Exit Function
+        Next r
+        ResolveFK = sVal : Exit Function
+    End If
+    Dim keys(4) As String, k As Integer, nc As Integer
+    keys(0) = "donor_code" : keys(1) = "family_code" : keys(2) = "volunteer_code" : keys(3) = "code" : keys(4) = "name"
+    nc = -1
+    For k = 0 To 4
+        nc = HeaderCol(oT, keys(k))
+        If nc >= 0 Then Exit For
+    Next k
+    If nc < 0 Then ResolveFK = sVal : Exit Function
+    For r = 1 To n
+        If LCase(Trim(oT.getCellByPosition(nc, r).getString())) = LCase(Trim(sVal)) Then ResolveFK = oT.getCellByPosition(0, r).getString() : Exit Function
+    Next r
+    ResolveFK = sVal
+End Function
+
+Sub WriteTyped(oSheet As Object, sField As String, nRow As Long, sVal As String, sType As String)
+    If sVal = "" Then Exit Sub
+    Dim c As Integer
+    c = HeaderCol(oSheet, sField)
+    If c < 0 Then Exit Sub
+    Select Case sType
+        Case "number", "currency"
+            If IsNumeric(sVal) Then oSheet.getCellByPosition(c, nRow).setValue(CDbl(sVal)) Else oSheet.getCellByPosition(c, nRow).setString(sVal)
+        Case "bool"
+            If IsTrue(sVal) Then oSheet.getCellByPosition(c, nRow).setValue(1) Else oSheet.getCellByPosition(c, nRow).setValue(0)
+        Case "link"
+            If IsNumeric(sVal) Then oSheet.getCellByPosition(c, nRow).setValue(CDbl(sVal)) Else oSheet.getCellByPosition(c, nRow).setString(sVal)
+        Case Else
+            oSheet.getCellByPosition(c, nRow).setString(sVal)
+    End Select
+End Sub
+
+Sub SetStatus(sSheet As String, sMsg As String)
+    Dim o As Object, st As Object
+    o = SheetByName(sSheet)
+    If IsNull(o) Then Exit Sub
+    st = o.getCellByPosition(0, 1)
+    st.setString("Last saved: " & sMsg & "    " & NowStr())
+    st.CharColor = RGB(39, 174, 96)
+    st.CharWeight = com.sun.star.awt.FontWeight.BOLD
+End Sub
+
+Sub SubmitForm(sKey As String)
+    Dim oMeta As Object, oIn As Object, oT As Object
+    Dim n As Long, r As Long, sTable As String, sInSheet As String
+    Dim sField As String, sType As String, nR As Long, nC As Long, sFK As String, sReq As String, sVal As String, sRaw As String
+    Dim fld(300) As String, ftp(300) As String, vals(300) As String, cnt As Integer
+    Dim clrR(300) As Long, clrC(300) As Long, clrN As Integer
+    Dim sId As String, missing As String, i As Integer
+
+    oMeta = SheetByName("_form_meta")
+    If IsNull(oMeta) Then MsgBox "Missing _form_meta.", 16, "Kahatayn" : Exit Sub
+    n = LastRow(oMeta)
+    sTable = "" : sInSheet = "" : cnt = 0 : clrN = 0 : missing = "" : sId = ""
+
+    For r = 1 To n
+        If oMeta.getCellByPosition(0, r).getString() = sKey Then
+            sTable = oMeta.getCellByPosition(2, r).getString()
+            sInSheet = oMeta.getCellByPosition(3, r).getString()
+            sField = oMeta.getCellByPosition(1, r).getString()
+            sType = oMeta.getCellByPosition(4, r).getString()
+            nR = CLng(oMeta.getCellByPosition(5, r).getValue())
+            nC = CLng(oMeta.getCellByPosition(6, r).getValue())
+            sFK = oMeta.getCellByPosition(7, r).getString()
+            sReq = oMeta.getCellByPosition(8, r).getString()
+            oIn = SheetByName(sInSheet)
+            If IsNull(oIn) Then MsgBox "Missing input sheet: " & sInSheet, 16, "Kahatayn" : Exit Sub
+            sRaw = Trim(oIn.getCellByPosition(nC, nR).getString())
+            clrR(clrN) = nR : clrC(clrN) = nC : clrN = clrN + 1
+            If sField = "id" Then
+                sId = sRaw
+            Else
+                sVal = sRaw
+                If sFK <> "" And sVal <> "" Then
+                    sVal = ResolveFK(sFK, sVal)
+                    If Not IsNumeric(sVal) Then
+                        MsgBox "Could not resolve " & sField & " = '" & sRaw & "' in " & sFK & "." & Chr(10) & "Enter a valid id, code, or name.", 48, "Kahatayn"
+                        Exit Sub
+                    End If
+                End If
+                fld(cnt) = sField : ftp(cnt) = sType : vals(cnt) = sVal : cnt = cnt + 1
+                If sReq = "1" And sRaw = "" Then missing = missing & Chr(10) & "  - " & sField
+            End If
+        End If
+    Next r
+
+    If sTable = "" Then MsgBox "Unknown form: " & sKey, 16, "Kahatayn" : Exit Sub
+    If sId = "" And missing <> "" Then MsgBox "Please fill required field(s):" & missing, 48, "Kahatayn" : Exit Sub
+
+    oT = SheetByName(sTable)
+    If IsNull(oT) Then MsgBox "Missing table sheet: " & sTable, 16, "Kahatayn" : Exit Sub
+
+    Dim nRow As Long, newId As Long, act As String
+    If sId <> "" Then
+        nRow = FindRowById(oT, sId)
+        If nRow < 0 Then MsgBox "id " & sId & " not found in " & sTable & ".", 48, "Kahatayn" : Exit Sub
+        act = "updated"
+    Else
+        newId = NextId(oT)
+        nRow = LastRow(oT) + 1
+        oT.getCellByPosition(0, nRow).setValue(newId)
+        sId = CStr(newId) : act = "added"
+    End If
+
+    For i = 0 To cnt - 1
+        WriteTyped oT, fld(i), nRow, vals(i), ftp(i)
+    Next i
+
+    oIn = SheetByName(sInSheet)
+    For i = 0 To clrN - 1
+        oIn.getCellByPosition(clrC(i), clrR(i)).setString("")
+    Next i
+
+    SetStatus sInSheet, sTable & " " & act & " (id " & sId & ")"
+    RefreshView()
+End Sub
+
+Sub DeleteRecord(sKey As String)
+    Dim oMeta As Object, oIn As Object, oT As Object
+    Dim n As Long, r As Long, sTable As String, sInSheet As String, idR As Long, idC As Long, sId As String, ok As Boolean
+    oMeta = SheetByName("_form_meta")
+    If IsNull(oMeta) Then Exit Sub
+    n = LastRow(oMeta) : ok = False
+    For r = 1 To n
+        If oMeta.getCellByPosition(0, r).getString() = sKey And oMeta.getCellByPosition(1, r).getString() = "id" Then
+            sTable = oMeta.getCellByPosition(2, r).getString()
+            sInSheet = oMeta.getCellByPosition(3, r).getString()
+            idR = CLng(oMeta.getCellByPosition(5, r).getValue())
+            idC = CLng(oMeta.getCellByPosition(6, r).getValue())
+            ok = True : Exit For
+        End If
+    Next r
+    If Not ok Then MsgBox "No id field for form " & sKey, 16, "Kahatayn" : Exit Sub
+    oIn = SheetByName(sInSheet)
+    sId = Trim(oIn.getCellByPosition(idC, idR).getString())
+    If sId = "" Then MsgBox "Enter an id in the form to delete.", 48, "Kahatayn" : Exit Sub
+    oT = SheetByName(sTable)
+    Dim nRow As Long
+    nRow = FindRowById(oT, sId)
+    If nRow < 0 Then MsgBox "id " & sId & " not found in " & sTable & ".", 48, "Kahatayn" : Exit Sub
+    If MsgBox("Delete " & sTable & " id " & sId & " ?  This cannot be undone.", 4 + 48, "Kahatayn") <> 6 Then Exit Sub
+    oT.getRows().removeByIndex(nRow, 1)
+    oIn.getCellByPosition(idC, idR).setString("")
+    SetStatus sInSheet, sTable & " deleted (id " & sId & ")"
+    RefreshView()
+End Sub
+
+' ---------- dashboard compute (read each sheet once via getDataArray) ----------
+Function Grid(sName As String)
+    Dim oS As Object, oCur As Object
+    oS = SheetByName(sName)
+    If IsNull(oS) Then Grid = Null : Exit Function
+    oCur = oS.createCursor() : oCur.gotoEndOfUsedArea(False)
+    Grid = oS.getCellRangeByPosition(0, 0, oCur.RangeAddress.EndColumn, oCur.RangeAddress.EndRow).getDataArray()
+End Function
+
+Function ColIx(grid, sName As String) As Integer
+    Dim i As Integer
+    ColIx = -1
+    If IsNull(grid) Then Exit Function
+    For i = 0 To UBound(grid(0))
+        If Canon(CStr(grid(0)(i))) = sName Then ColIx = i : Exit Function
+    Next i
+End Function
+
+Function CountRows(grid) As Long
+    Dim r As Long, n As Long
+    If IsNull(grid) Then Exit Function
+    For r = 1 To UBound(grid)
+        If IsNumeric(grid(r)(0)) Then If CDbl(grid(r)(0)) > 0 Then n = n + 1
+    Next r
+    CountRows = n
+End Function
+
+Function SumCol(grid, sCol As String) As Double
+    Dim c As Integer, r As Long, s As Double
+    If IsNull(grid) Then Exit Function
+    c = ColIx(grid, sCol) : If c < 0 Then Exit Function
+    For r = 1 To UBound(grid)
+        If IsNumeric(grid(r)(c)) Then s = s + CDbl(grid(r)(c))
+    Next r
+    SumCol = s
+End Function
+
+Function SumWhereNum(grid, sSum As String, sFilt As String, num As Double) As Double
+    Dim cs As Integer, cf As Integer, r As Long, s As Double
+    If IsNull(grid) Then Exit Function
+    cs = ColIx(grid, sSum) : cf = ColIx(grid, sFilt)
+    If cs < 0 Or cf < 0 Then Exit Function
+    For r = 1 To UBound(grid)
+        If IsNumeric(grid(r)(cf)) Then
+            If CDbl(grid(r)(cf)) = num And IsNumeric(grid(r)(cs)) Then s = s + CDbl(grid(r)(cs))
+        End If
+    Next r
+    SumWhereNum = s
+End Function
+
+Function CountStr(grid, sCol As String, sVal As String) As Long
+    Dim c As Integer, r As Long, n As Long
+    If IsNull(grid) Then Exit Function
+    c = ColIx(grid, sCol) : If c < 0 Then Exit Function
+    For r = 1 To UBound(grid)
+        If LCase(Trim(CStr(grid(r)(c)))) = LCase(sVal) Then n = n + 1
+    Next r
+    CountStr = n
+End Function
+
+Function CountNum(grid, sCol As String, num As Double) As Long
+    Dim c As Integer, r As Long, n As Long
+    If IsNull(grid) Then Exit Function
+    c = ColIx(grid, sCol) : If c < 0 Then Exit Function
+    For r = 1 To UBound(grid)
+        If IsNumeric(grid(r)(c)) Then If CDbl(grid(r)(c)) = num Then n = n + 1
+    Next r
+    CountNum = n
+End Function
+
+Function CountTrue(grid, sCol As String) As Long
+    Dim c As Integer, r As Long, n As Long
+    If IsNull(grid) Then Exit Function
+    c = ColIx(grid, sCol) : If c < 0 Then Exit Function
+    For r = 1 To UBound(grid)
+        If IsTrue(grid(r)(c)) Then n = n + 1
+    Next r
+    CountTrue = n
+End Function
+
+Sub RefreshView()
+    Dim fam, orph, vol, don, spn, dn, dsb, asr
+    fam = Grid("families") : orph = Grid("orphans") : vol = Grid("volunteers") : don = Grid("donors")
+    spn = Grid("sponsorships") : dn = Grid("donations") : dsb = Grid("disbursements") : asr = Grid("assessments")
+
+    Dim income As Double, expenses As Double, na As Long
+    income = SumCol(asr, "salary") + SumCol(asr, "side_income") + SumCol(asr, "gov_support_daman") + SumCol(asr, "gov_support_tadamun") + SumCol(asr, "gov_support_child")
+    expenses = SumCol(asr, "rent") + SumCol(asr, "utilities") + SumCol(asr, "food") + SumCol(asr, "education") + SumCol(asr, "health") + SumCol(asr, "other_expenses")
+    na = CountRows(asr)
+
+    Dim oView As Object, oVM As Object, n As Long, r As Long, m As String, nRow As Long, v As Double
+    oView = SheetByName("view_dashboards") : oVM = SheetByName("_view_meta")
+    If IsNull(oView) Or IsNull(oVM) Then Exit Sub
+    n = LastRow(oVM)
+    For r = 1 To n
+        m = oVM.getCellByPosition(0, r).getString()
+        If m <> "" Then
+            nRow = CLng(oVM.getCellByPosition(1, r).getValue())
+            Select Case m
+                Case "families" : v = CountRows(fam)
+                Case "orphans" : v = CountRows(orph)
+                Case "orphans_active" : v = CountTrue(orph, "is_active")
+                Case "orphans_adults" : v = CountTrue(orph, "is_adult")
+                Case "orphans_minors" : v = CountRows(orph) - CountTrue(orph, "is_adult")
+                Case "volunteers" : v = CountRows(vol)
+                Case "donors" : v = CountRows(don)
+                Case "active_sponsorships" : v = CountStr(spn, "status", "active")
+                Case "donations_total" : v = SumCol(dn, "amount")
+                Case "disbursed_total" : v = SumCol(dsb, "amount")
+                Case "balance" : v = SumCol(dn, "amount") - SumCol(dsb, "amount")
+                Case "hh_income" : v = income
+                Case "hh_expenses" : v = expenses
+                Case "avg_net" : If na > 0 Then v = (income - expenses) / na Else v = 0
+                Case "families_accepted" : v = CountTrue(asr, "is_accepted")
+                Case "spons_yearly" : v = CountNum(spn, "sponsorship_type_id", 1)
+                Case "spons_monthly" : v = CountNum(spn, "sponsorship_type_id", 2)
+                Case "spons_onetime" : v = CountNum(spn, "sponsorship_type_id", 3)
+                Case "fam_active" : v = CountStr(fam, "status", "active")
+                Case "fam_inactive" : v = CountStr(fam, "status", "inactive")
+                Case "fam_completed" : v = CountStr(fam, "status", "completed")
+                Case "cash" : v = SumWhereNum(dn, "amount", "deposit_type_id", 1)
+                Case "bank_transfer" : v = SumWhereNum(dn, "amount", "deposit_type_id", 2)
+                Case Else : v = 0
+            End Select
+            oView.getCellByPosition(2, nRow).setValue(v)
+        End If
+    Next r
+    oView.getCellByPosition(1, 1).setString("Refreshed: " & NowStr() & "     |     Currency: LYD     |     auto-updates on save/open")
+End Sub
+
+Sub Open_Event(Optional oEvent)
+    On Error Resume Next
+    RefreshView()
+End Sub
+
+' ---------- deep search across every data sheet ----------
+Sub SearchAll()
+    Dim oRes As Object, q As String, lcq As String, nm() As String
+    Dim k As Integer, outRow As Long, hits As Long, capped As Boolean
+    Dim cn As String, g, r As Long, c As Integer, v As String, msg As String
+    oRes = SheetByName("search")
+    If IsNull(oRes) Then Exit Sub
+    q = Trim(oRes.getCellByPosition(1, 2).getString())
+    oRes.getCellRangeByName("A7:E100000").clearContents(7)
+    If q = "" Then
+        oRes.getCellByPosition(1, 3).setString("Enter a term above, then click Search.  |  اكتب كلمة ثم اضغط بحث")
+        Exit Sub
+    End If
+    lcq = LCase(q)
+    nm = ThisComponent.getSheets().getElementNames()
+    outRow = 6 : hits = 0 : capped = False
+    For k = 0 To UBound(nm)
+        cn = Canon(nm(k))
+        If Left(cn, 6) <> "input_" And Left(cn, 1) <> "_" And cn <> "view_dashboards" And cn <> "search" Then
+            g = Grid(nm(k))
+            If Not IsNull(g) Then
+                For r = 1 To UBound(g)
+                    For c = 0 To UBound(g(r))
+                        v = CStr(g(r)(c))
+                        If v <> "" And InStr(LCase(v), lcq) > 0 Then
+                            oRes.getCellByPosition(0, outRow).setString(nm(k))
+                            oRes.getCellByPosition(1, outRow).setString(CStr(g(r)(0)))
+                            oRes.getCellByPosition(2, outRow).setString(CStr(g(0)(c)))
+                            oRes.getCellByPosition(3, outRow).setString(v)
+                            outRow = outRow + 1 : hits = hits + 1
+                            If hits >= 500 Then capped = True
+                        End If
+                        If capped Then Exit For
+                    Next c
+                    If capped Then Exit For
+                Next r
+            End If
+        End If
+        If capped Then Exit For
+    Next k
+    msg = "Found " & hits & " match(es) for '" & q & "'.   |   عدد النتائج: " & hits
+    If capped Then msg = msg & "   (first 500)"
+    oRes.getCellByPosition(1, 3).setString(msg)
+End Sub
+'''
+
+
+def build_basic(keys):
+    wraps = []
+    for k in keys:
+        wraps.append('Sub Save_%s()\n    SubmitForm("%s")\nEnd Sub\n\nSub Del_%s()\n    DeleteRecord("%s")\nEnd Sub'
+                     % (k, k, k, k))
+    return BASIC_ENGINE + "\n" + "\n\n".join(wraps) + "\n"
+
+
+def inject_basic(doc, source):
+    libs = doc.BasicLibraries
+    if not libs.hasByName("KahataynForms"):
+        libs.createLibrary("KahataynForms")
+    else:
+        libs.loadLibrary("KahataynForms")
+    lib = libs.getByName("KahataynForms")
+    if lib.hasByName("Engine"):
+        lib.replaceByName("Engine", source)
+    else:
+        lib.insertByName("Engine", source)
+
+
+# ============================================================ render input sheet
+def render_sheet(doc, sheet, sheet_name, spec, keys, meta, meta_row):
+    sheet.getCellRangeByName("A1:BZ400").merge(False)   # drop merges from a prior build
+    tc = sheet.getCellByPosition(0, 0)
+    tc.setString("Kahatayn - Data Entry  |  %s" % sheet_name)
+    tc.CharWeight = 150
+    tc.CharHeight = 13
+    form = get_form(doc, sheet)
+    band_top = 2
+    for band_start in range(0, len(keys), FORMS_PER_BAND):
+        band = keys[band_start:band_start + FORMS_PER_BAND]
+        max_rows = 0
+        for slot, key in enumerate(band):
+            f = spec[key]
+            fields = f["fields"]
+            lc = slot * SLOT_COLS
+            ic = lc + 1
+            h = sheet.getCellByPosition(lc, band_top)
+            h.setString("%s | %s" % (f["title_en"], f["title_ar"]))
+            h.CellBackColor = HEADER_BG
+            h.CharColor = 0xFFFFFF
+            h.CharWeight = 150
+            h.IsTextWrapped = True
+            # span the header across label+input so long bilingual titles fit
+            sheet.getCellRangeByPosition(lc, band_top, ic, band_top).merge(True)
+            rows = [("id", "id — for edit/delete | المعرف", "id", "", 0)]
+            for fld in fields:
+                rows.append((fld["name"], "%s | %s" % (fld["label_en"], fld["label_ar"]),
+                             fld["type"], fld.get("target", ""), 1 if fld.get("required") else 0))
+            for i, (fname, label, ftype, target, required) in enumerate(rows):
+                row = band_top + 1 + i
+                sheet.getCellByPosition(lc, row).setString(label)
+                sheet.getCellByPosition(ic, row).CellBackColor = INPUT_BG
+                meta.getCellByPosition(0, meta_row).setString(key)
+                meta.getCellByPosition(1, meta_row).setString(fname)
+                meta.getCellByPosition(2, meta_row).setString(f["table"])
+                meta.getCellByPosition(3, meta_row).setString(sheet_name)
+                meta.getCellByPosition(4, meta_row).setString(ftype)
+                meta.getCellByPosition(5, meta_row).setValue(row)
+                meta.getCellByPosition(6, meta_row).setValue(ic)
+                meta.getCellByPosition(7, meta_row).setString(target)
+                meta.getCellByPosition(8, meta_row).setValue(required)
+                meta_row += 1
+            btn_row = band_top + 1 + len(rows)
+            add_button(doc, sheet, form, "btn_save_" + key, "Save | حفظ",
+                       sheet.getCellByPosition(lc, btn_row), 0x27AE60)
+            add_button(doc, sheet, form, "btn_del_" + key, "Delete | حذف",
+                       sheet.getCellByPosition(ic, btn_row), 0xC0392B)
+            max_rows = max(max_rows, len(rows))
+        band_top = band_top + 1 + max_rows + 3
+    # widths
+    cols = sheet.getColumns()
+    for slot in range(FORMS_PER_BAND):
+        cols.getByIndex(slot * SLOT_COLS).Width = 5200
+        cols.getByIndex(slot * SLOT_COLS + 1).Width = 4200
+        cols.getByIndex(slot * SLOT_COLS + 2).Width = 500
+    return meta_row, form
+
+
+def wire_buttons(form):
+    for i in range(form.Count):
+        nm = form.getByIndex(i).Name
+        macro = None
+        if nm.startswith("btn_save_"):
+            macro = "Save_" + nm[len("btn_save_"):]
+        elif nm.startswith("btn_del_"):
+            macro = "Del_" + nm[len("btn_del_"):]
+        elif nm == "btn_refresh":
+            macro = "RefreshView"
+        elif nm == "btn_search":
+            macro = "SearchAll"
+        if not macro:
+            continue
+        ev = ScriptEventDescriptor()
+        ev.ListenerType = "XActionListener"
+        ev.EventMethod = "actionPerformed"
+        ev.ScriptType = "Script"
+        ev.ScriptCode = ("vnd.sun.star.script:KahataynForms.Engine.%s"
+                         "?language=Basic&location=document") % macro
+        form.registerScriptEvent(i, ev)
+
+
+# ============================================================ build view sheet
+def build_view(doc):
+    v = get_or_add_sheet(doc, "view_dashboards")
+    charts = v.Charts
+    for nm in list(charts.ElementNames):
+        charts.removeByName(nm)
+    clear_controls(v)
+    clear_cells(v)
+    vm = get_or_add_sheet(doc, "_view_meta")
+    clear_cells(vm, "A1:B400")
+    vm.getCellByPosition(0, 0).setString("metric")
+    vm.getCellByPosition(1, 0).setString("row")
+    try:
+        mk = money_key(doc)
+    except Exception:
+        mk = None
+    row = 0
+    vmrow = 1
+    for entry in VIEW_ROWS:
+        kind = entry[0]
+        if kind == "title":
+            c = v.getCellByPosition(1, row)
+            c.setString(entry[1])
+            c.CharWeight = 150
+            c.CharHeight = 16
+            c.CharColor = 0xFFFFFF
+            c.CellBackColor = TITLE_BG
+        elif kind == "refresh":
+            c = v.getCellByPosition(1, row)
+            c.setString("(refresh pending — click Refresh)")
+            c.CharPosture = 2  # italic
+            c.CellBackColor = 0x5D6D7E
+            c.CharColor = 0xFFFFFF
+        elif kind == "section":
+            c = v.getCellByPosition(1, row)
+            c.setString(entry[1])
+            c.CharWeight = 150
+            c.CharColor = 0xFFFFFF
+            c.CellBackColor = HEADER_BG
+        elif kind == "metric":
+            key, label = entry[1], entry[2]
+            v.getCellByPosition(1, row).setString(label)
+            vc = v.getCellByPosition(2, row)
+            vc.CharWeight = 150
+            if mk is not None and key in MONEY_METRICS:
+                vc.NumberFormat = mk
+            vm.getCellByPosition(0, vmrow).setString(key)
+            vm.getCellByPosition(1, vmrow).setValue(row)
+            vmrow += 1
+        row += 1
+    vm.IsVisible = False
+    # column widths + title/refresh merges
+    v.getColumns().getByIndex(1).Width = 7200
+    v.getColumns().getByIndex(2).Width = 3200
+    for a1 in ("B1:H1", "B2:H2"):
+        v.getCellRangeByName(a1).merge(False)
+        v.getCellRangeByName(a1).merge(True)
+    # Refresh button (top-right)
+    form = get_form(doc, v)
+    add_button(doc, v, form, "btn_refresh", "Refresh | تحديث",
+               v.getCellByPosition(4, 1), 0x2980B9)
+    wire_buttons(form)
+
+
+def build_search(doc):
+    s = get_or_add_sheet(doc, "search")
+    charts = s.Charts
+    for nm in list(charts.ElementNames):
+        charts.removeByName(nm)
+    clear_controls(s)
+    clear_cells(s)
+    s.getCellRangeByName("A1:H1").merge(False)
+    t = s.getCellByPosition(0, 0)
+    t.setString("Deep Search across all data   |   بحث شامل في كل البيانات")
+    t.CharWeight = 150
+    t.CharHeight = 15
+    t.CharColor = 0xFFFFFF
+    t.CellBackColor = TITLE_BG
+    s.getCellRangeByName("A1:H1").merge(True)
+    lbl = s.getCellByPosition(0, 2)
+    lbl.setString("Search term | كلمة البحث")
+    lbl.CharWeight = 150
+    s.getCellByPosition(1, 2).CellBackColor = INPUT_BG        # B3 = the query box
+    st = s.getCellByPosition(1, 3)                            # B4 = status line
+    st.setString("Type a term and click Search  |  اكتب كلمة واضغط بحث")
+    st.CharColor = 0x5D6D7E
+    for i, h in enumerate(["Sheet | الورقة", "id | المعرف", "Column | العمود", "Value | القيمة"]):
+        c = s.getCellByPosition(i, 5)                         # header row (results below)
+        c.setString(h)
+        c.CharWeight = 150
+        c.CellBackColor = HEADER_BG
+        c.CharColor = 0xFFFFFF
+    form = get_form(doc, s)
+    add_button(doc, s, form, "btn_search", "Search | بحث", s.getCellByPosition(2, 2), 0x2980B9)
+    wire_buttons(form)
+    for i, w in enumerate((4400, 3000, 4400, 12000)):
+        s.getColumns().getByIndex(i).Width = w
+
+
+def _pv(name, value):
+    p = PropertyValue()
+    p.Name = name
+    p.Value = value
+    return p
+
+
+def set_open_event(doc):
+    props = (_pv("EventType", "Script"),
+             _pv("Script", "vnd.sun.star.script:KahataynForms.Engine.Open_Event"
+                           "?language=Basic&location=document"))
+    events = doc.getEvents()
+    # replaceByName's 2nd arg is `any`; force the element type so PyUNO marshals
+    # it as sequence<PropertyValue> (a bare tuple raises IllegalArgumentException).
+    uno.invoke(events, "replaceByName",
+               ("OnLoad", uno.Any("[]com.sun.star.beans.PropertyValue", props)))
+
+
+# ============================================================ orchestrator
+def build_app():
+    spec = json.load(open(SPEC, encoding="utf-8"))["forms"]
+    doc = connect()
+
+    groups = {}
+    for key in spec:
+        groups.setdefault(SHEET_ASSIGN.get(key, DEFAULT_SHEET), []).append(key)
+
+    meta = get_or_add_sheet(doc, "_form_meta")
+    clear_cells(meta, "A1:I3000")
+    for j, h in enumerate(["form_key", "field", "table", "in_sheet", "ftype",
+                           "in_row", "in_col", "fk_target", "required"]):
+        meta.getCellByPosition(j, 0).setString(h)
+
+    meta_row = 1
+    for sheet_name, keys in groups.items():
+        s = get_or_add_sheet(doc, sheet_name)
+        clear_controls(s)
+        clear_cells(s)
+        meta_row, form = render_sheet(doc, s, sheet_name, spec, keys, meta, meta_row)
+        wire_buttons(form)
+    meta.IsVisible = False
+
+    build_view(doc)
+    build_search(doc)
+    bilingualize_db_sheets(doc)                 # DB sheet tabs + headers -> bilingual
+    for eng, ar in (("view_dashboards", SHEET_AR["view_dashboards"]),
+                    ("search", SHEET_AR["search"]),
+                    ("input_dashboards", "الإدخال الرئيسي")):
+        bilingual_tab(doc, eng, ar)             # app sheet tabs -> bilingual
+    inject_basic(doc, build_basic(list(spec.keys())))
+    try:
+        set_open_event(doc)
+        open_event = "on"
+    except Exception as e:
+        open_event = "OFF (%s)" % type(e).__name__
+        print("OnLoad wiring skipped:", e)
+    doc.store()
+    print("OK sheets=%d forms=%d meta_rows=%d open_event=%s"
+          % (len(groups), len(spec), meta_row - 1, open_event))
+
+
+if __name__ == "__main__":
+    try:
+        build_app()
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
