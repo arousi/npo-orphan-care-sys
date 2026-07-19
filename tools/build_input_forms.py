@@ -233,14 +233,24 @@ def arfirst(label):
 
 def get_or_add_sheet(doc, name, pos=None):
     sheets = doc.getSheets()
+    sh = None
     if sheets.hasByName(name):
-        return sheets.getByName(name)
-    want = _canon(name)                       # find an already-bilingual tab by token
-    for nm in sheets.ElementNames:
-        if _canon(nm) == want:
-            return sheets.getByName(nm)
-    sheets.insertNewByName(name, pos if pos is not None else sheets.getCount())
-    return sheets.getByName(name)
+        sh = sheets.getByName(name)
+    else:
+        want = _canon(name)                   # find an already-bilingual tab by token
+        for nm in sheets.ElementNames:
+            if _canon(nm) == want:
+                sh = sheets.getByName(nm)
+                break
+    if sh is None:
+        sheets.insertNewByName(name, pos if pos is not None else sheets.getCount())
+        sh = sheets.getByName(name)
+    # EVERY sheet is RTL, and the flag must be set BEFORE any shape/chart is
+    # placed — mixing LTR/RTL sheets flips the whole Calc UI per tab, and
+    # flipping after placement mirrors shape coordinates out of view.
+    if sh.TableLayout != 1:
+        sh.TableLayout = 1                    # WritingMode2.RL_TB
+    return sh
 
 
 def bilingual_tab(doc, english, arabic):
@@ -493,6 +503,7 @@ Sub SetStatus(sSheet As String, sMsg As String)
 End Sub
 
 Sub SubmitForm(sKey As String)
+    On Error GoTo FailSave
     Dim oMeta As Object, oIn As Object, oT As Object
     Dim n As Long, r As Long, sTable As String, sInSheet As String
     Dim sField As String, sType As String, nR As Long, nC As Long, sFK As String, sReq As String, sVal As String, sRaw As String
@@ -501,7 +512,7 @@ Sub SubmitForm(sKey As String)
     Dim sId As String, missing As String, i As Integer
 
     oMeta = SheetByName("_form_meta")
-    If IsNull(oMeta) Then MsgBox "Missing _form_meta.", 16, "Kahatayn" : Exit Sub
+    If IsNull(oMeta) Then MsgBox "ورقة _form_meta مفقودة — أعد بناء الملف  |  Missing _form_meta sheet — rebuild the app.", 16, "Kahatayn" : Exit Sub
     n = LastRow(oMeta)
     sTable = "" : sInSheet = "" : cnt = 0 : clrN = 0 : missing = "" : sId = ""
 
@@ -516,7 +527,7 @@ Sub SubmitForm(sKey As String)
             sFK = oMeta.getCellByPosition(7, r).getString()
             sReq = oMeta.getCellByPosition(8, r).getString()
             oIn = SheetByName(sInSheet)
-            If IsNull(oIn) Then MsgBox "Missing input sheet: " & sInSheet, 16, "Kahatayn" : Exit Sub
+            If IsNull(oIn) Then MsgBox "ورقة الإدخال مفقودة  |  Missing input sheet: " & sInSheet, 16, "Kahatayn" : Exit Sub
             sRaw = Trim(oIn.getCellByPosition(nC, nR).getString())
             clrR(clrN) = nR : clrC(clrN) = nC : clrN = clrN + 1
             If sField = "id" Then
@@ -526,7 +537,7 @@ Sub SubmitForm(sKey As String)
                 If sFK <> "" And sVal <> "" Then
                     sVal = ResolveFK(sFK, sVal)
                     If Not IsNumeric(sVal) Then
-                        MsgBox "Could not resolve " & sField & " = '" & sRaw & "' in " & sFK & "." & Chr(10) & "Enter a valid id, code, or name.", 48, "Kahatayn"
+                        MsgBox "تعذر العثور على '" & sRaw & "' في جدول " & sFK & " — أدخل معرفاً أو رمزاً أو اسماً صحيحاً" & Chr(10) & "Could not resolve " & sField & " = '" & sRaw & "' in " & sFK & ". Enter a valid id, code, or name.", 48, "Kahatayn"
                         Exit Sub
                     End If
                 End If
@@ -536,16 +547,16 @@ Sub SubmitForm(sKey As String)
         End If
     Next r
 
-    If sTable = "" Then MsgBox "Unknown form: " & sKey, 16, "Kahatayn" : Exit Sub
-    If sId = "" And missing <> "" Then MsgBox "Please fill required field(s):" & missing, 48, "Kahatayn" : Exit Sub
+    If sTable = "" Then MsgBox "نموذج غير معروف  |  Unknown form: " & sKey, 16, "Kahatayn" : Exit Sub
+    If sId = "" And missing <> "" Then MsgBox "يرجى تعبئة الحقول المطلوبة  |  Please fill required field(s):" & missing, 48, "Kahatayn" : Exit Sub
 
     oT = SheetByName(sTable)
-    If IsNull(oT) Then MsgBox "Missing table sheet: " & sTable, 16, "Kahatayn" : Exit Sub
+    If IsNull(oT) Then MsgBox "ورقة الجدول مفقودة  |  Missing table sheet: " & sTable, 16, "Kahatayn" : Exit Sub
 
     Dim nRow As Long, newId As Long, act As String
     If sId <> "" Then
         nRow = FindRowById(oT, sId)
-        If nRow < 0 Then MsgBox "id " & sId & " not found in " & sTable & ".", 48, "Kahatayn" : Exit Sub
+        If nRow < 0 Then MsgBox "المعرف " & sId & " غير موجود في " & sTable & "  |  id " & sId & " not found in " & sTable & ".", 48, "Kahatayn" : Exit Sub
         act = "updated"
     Else
         ' guard the costliest mistake: forgetting Load and silently duplicating
@@ -568,9 +579,13 @@ Sub SubmitForm(sKey As String)
     AppendAudit sTable, sId, act
     SetStatus sInSheet, sTable & " " & act & " (id " & sId & ")"
     RefreshView()
+    Exit Sub
+FailSave:
+    MsgBox "لم يتم الحفظ — خطأ غير متوقع في نموذج (" & sKey & "):" & Chr(10) & Error$ & "  [سطر " & Erl & "]" & Chr(10) & Chr(10) & "Save failed (" & sKey & "): " & Error$ & "  [line " & Erl & "]", 16, "Kahatayn"
 End Sub
 
 Sub DeleteRecord(sKey As String)
+    On Error GoTo FailDel
     Dim oMeta As Object, oIn As Object, oT As Object
     Dim n As Long, r As Long, sTable As String, sInSheet As String, idR As Long, idC As Long, sId As String, ok As Boolean
     oMeta = SheetByName("_form_meta")
@@ -585,14 +600,14 @@ Sub DeleteRecord(sKey As String)
             ok = True : Exit For
         End If
     Next r
-    If Not ok Then MsgBox "No id field for form " & sKey, 16, "Kahatayn" : Exit Sub
+    If Not ok Then MsgBox "لا يوجد حقل معرف للنموذج  |  No id field for form " & sKey, 16, "Kahatayn" : Exit Sub
     oIn = SheetByName(sInSheet)
     sId = Trim(oIn.getCellByPosition(idC, idR).getString())
-    If sId = "" Then MsgBox "Enter an id in the form to delete.", 48, "Kahatayn" : Exit Sub
+    If sId = "" Then MsgBox "أدخل المعرف في النموذج أولاً ثم اضغط حذف  |  Enter an id in the form to delete.", 48, "Kahatayn" : Exit Sub
     oT = SheetByName(sTable)
     Dim nRow As Long
     nRow = FindRowById(oT, sId)
-    If nRow < 0 Then MsgBox "id " & sId & " not found in " & sTable & ".", 48, "Kahatayn" : Exit Sub
+    If nRow < 0 Then MsgBox "المعرف " & sId & " غير موجود في " & sTable & "  |  id " & sId & " not found in " & sTable & ".", 48, "Kahatayn" : Exit Sub
 
     ' referential guard: refuse to delete while other tables still point here
     Dim oFK As Object, fr As Long, fn As Long, refMsg As String, oC As Object, cc As Integer, rr As Long, hits As Long
@@ -627,11 +642,15 @@ Sub DeleteRecord(sKey As String)
     oIn.getCellByPosition(idC, idR).setString("")
     SetStatus sInSheet, sTable & " deleted (id " & sId & ")"
     RefreshView()
+    Exit Sub
+FailDel:
+    MsgBox "لم يتم الحذف — خطأ غير متوقع (" & sKey & "):" & Chr(10) & Error$ & "  [سطر " & Erl & "]" & Chr(10) & Chr(10) & "Delete failed (" & sKey & "): " & Error$ & "  [line " & Erl & "]", 16, "Kahatayn"
 End Sub
 
 ' Load an existing record into its form: type an id, a code, or a name into the
 ' id cell, click Load, edit what you need, then Save (Save updates by id).
 Sub LoadForm(sKey As String)
+    On Error GoTo FailLoad
     Dim oMeta As Object, oIn As Object, oT As Object
     Dim n As Long, r As Long, sTable As String, sInSheet As String, sId As String
     Dim nR As Long, nC As Long, sField As String, tCol As Integer, tRow As Long
@@ -660,7 +679,7 @@ Sub LoadForm(sKey As String)
     oT = SheetByName(sTable)
     tRow = FindRowById(oT, sId)
     If tRow < 0 Then
-        MsgBox "'" & sId & "' not found in " & sTable & ".", 48, "Kahatayn"
+        MsgBox "'" & sId & "' غير موجود في " & sTable & "  |  not found in " & sTable & ".", 48, "Kahatayn"
         Exit Sub
     End If
     oIn.getCellByPosition(nC, nR).setString(CStr(sId))
@@ -675,9 +694,13 @@ Sub LoadForm(sKey As String)
             End If
         End If
     Next r
+    Exit Sub
+FailLoad:
+    MsgBox "لم يتم التحميل — خطأ غير متوقع (" & sKey & "):" & Chr(10) & Error$ & "  [سطر " & Erl & "]" & Chr(10) & Chr(10) & "Load failed (" & sKey & "): " & Error$ & "  [line " & Erl & "]", 16, "Kahatayn"
 End Sub
 
 Sub ClearForm(sKey As String)
+    On Error GoTo FailClear
     Dim oMeta As Object, oIn As Object, n As Long, r As Long
     oMeta = SheetByName("_form_meta")
     If IsNull(oMeta) Then Exit Sub
@@ -690,6 +713,9 @@ Sub ClearForm(sKey As String)
             End If
         End If
     Next r
+    Exit Sub
+FailClear:
+    MsgBox "لم يتم المسح (" & sKey & "): " & Error$ & Chr(10) & "Clear failed (" & sKey & "): " & Error$, 16, "Kahatayn"
 End Sub
 
 ' compile probe — the builder invokes this after injecting the module; if ANY
@@ -1193,6 +1219,7 @@ Function UnsponsoredActive(orph, spn) As Long
 End Function
 
 Sub RefreshView()
+    On Error GoTo FailRefresh
     RecalcEligibility()   ' cascade FIRST so the grids below read fresh values
 
     Dim fam, orph, vol, don, spn, dn, dsb, asr, per, docg
@@ -1275,6 +1302,18 @@ Sub RefreshView()
     End If
 
     oView.getCellByPosition(1, 1).setString("آخر تحديث " & NowStr() & "   |   يتحدّث تلقائياً عند كل حفظ وفتح   |   auto-refreshes on save/open")
+    oView.getCellByPosition(1, 1).CharColor = RGB(255, 255, 255)
+    Exit Sub
+FailRefresh:
+    ' no dialog (runs on every open/save) — surface the error on the dashboard
+    Dim sErr As String, nErrLine As Long, oV2 As Object
+    sErr = Error$ : nErrLine = Erl
+    On Error Resume Next
+    oV2 = SheetByName("view_dashboards")
+    If Not IsNull(oV2) Then
+        oV2.getCellByPosition(1, 1).setString("⚠ فشل تحديث اللوحة: " & sErr & "  [سطر " & nErrLine & "]   |   dashboard refresh FAILED: " & sErr)
+        oV2.getCellByPosition(1, 1).CharColor = RGB(231, 76, 60)
+    End If
 End Sub
 
 Sub Open_Event(Optional oEvent)
@@ -1284,6 +1323,7 @@ End Sub
 
 ' ---------- deep search across every data sheet ----------
 Sub SearchAll()
+    On Error GoTo FailSearch
     Dim oRes As Object, q As String, lcq As String, nm() As String
     Dim k As Integer, outRow As Long, hits As Long, capped As Boolean
     Dim cn As String, g, r As Long, c As Integer, v As String, msg As String
@@ -1322,9 +1362,12 @@ Sub SearchAll()
         End If
         If capped Then Exit For
     Next k
-    msg = "Found " & hits & " match(es) for '" & q & "'.   |   عدد النتائج: " & hits
-    If capped Then msg = msg & "   (first 500)"
+    msg = "عدد النتائج: " & hits & "   |   Found " & hits & " match(es) for '" & q & "'"
+    If capped Then msg = msg & "   (أول 500 | first 500)"
     oRes.getCellByPosition(1, 3).setString(msg)
+    Exit Sub
+FailSearch:
+    MsgBox "فشل البحث: " & Error$ & "  [سطر " & Erl & "]" & Chr(10) & "Search failed: " & Error$, 16, "Kahatayn"
 End Sub
 '''
 
@@ -1490,12 +1533,16 @@ def wire_buttons(form):
 
 
 # ============================================================ charts
-def add_view_chart(v, name, a1, x, y, title, columns=False, col_headers=False):
+def add_view_chart(v, name, a1, anchor_col, anchor_row, title,
+                   columns=False, col_headers=False):
     """Embedded chart over already-laid-out value cells (macro refreshes the
-    cells; the chart follows). columns=True -> vertical columns, else horizontal
-    bars (long bilingual labels read better horizontally)."""
+    cells; the chart follows). Position comes from an anchor CELL so the rect
+    lives in the sheet's actual (RTL-mirrored) coordinate space — absolute x
+    constants land off-view on RTL sheets. columns=True -> vertical columns,
+    else horizontal bars (long bilingual labels read better horizontally)."""
+    pos = v.getCellByPosition(anchor_col, anchor_row).Position
     rect = UnoRectangle()
-    rect.X, rect.Y, rect.Width, rect.Height = x, y, 11000, 6600
+    rect.X, rect.Y, rect.Width, rect.Height = pos.X, pos.Y, 11000, 6600
     addr = v.getCellRangeByName(a1).getRangeAddress()
     charts = v.Charts
     if charts.hasByName(name):
@@ -1599,20 +1646,20 @@ def build_view(doc):
     v.getColumns().getByIndex(2).Width = 3200
     v.getColumns().getByIndex(3).Width = 3200
 
-    # ---- charts over the metric cells (1-based A1 rows = 0-based row + 1) ----
-    cx = 16300
+    # ---- charts over the metric cells, anchored at column F cells so the
+    # rects live in RTL coordinate space (1-based A1 rows = 0-based row + 1)
     add_view_chart(v, "chart_spons",
                    "B%d:C%d" % (mrows["spons_yearly"] + 1, mrows["spons_onetime"] + 1),
-                   cx, 2500, "Sponsorships by type | الكفالات حسب النوع")
+                   5, 3, "الكفالات حسب النوع | Sponsorships by type")
     add_view_chart(v, "chart_family",
                    "B%d:C%d" % (mrows["fam_active"] + 1, mrows["fam_completed"] + 1),
-                   cx, 9400, "Families by status | الأسر حسب الحالة")
+                   5, 18, "الأسر حسب الحالة | Families by status")
     add_view_chart(v, "chart_method",
                    "B%d:C%d" % (mrows["cash"] + 1, mrows["bank_transfer"] + 1),
-                   cx, 16300, "Donations by method | التبرعات حسب الطريقة")
+                   5, 33, "التبرعات حسب الطريقة | Donations by method")
     add_view_chart(v, "chart_trend",
                    "B%d:D%d" % (trend_hdr + 1, trend_start + TREND_MONTHS),
-                   cx, 23200, "Monthly in/out | الوارد والصادر شهرياً",
+                   5, 48, "الوارد والصادر شهرياً | Monthly in/out",
                    columns=True, col_headers=True)
     for a1 in ("B1:H1", "B2:H2"):
         v.getCellRangeByName(a1).merge(False)
@@ -1698,7 +1745,6 @@ def build_guide(doc):
         row += 2
     g.getColumns().getByIndex(0).Width = 4600
     g.getColumns().getByIndex(1).Width = 16000
-    g.TableLayout = 1                   # RTL
     bilingual_tab(doc, "guide", "دليل الاستخدام")
 
 
@@ -1724,6 +1770,15 @@ def set_open_event(doc):
 def build_app():
     spec = json.load(open(SPEC, encoding="utf-8"))["forms"]
     doc = connect()
+
+    # EVERY sheet RTL, and FIRST — before any shape/chart placement. Mixed
+    # LTR/RTL tabs flip the whole Calc UI per sheet; flipping after placement
+    # mirrors shape coordinates off-view.
+    all_sheets = doc.getSheets()
+    for nm in all_sheets.ElementNames:
+        sh = all_sheets.getByName(nm)
+        if sh.TableLayout != 1:
+            sh.TableLayout = 1
 
     groups = {}
     for key in spec:
@@ -1798,7 +1853,6 @@ def build_app():
         clear_cells(s)
         meta_row, form = render_sheet(doc, s, sheet_name, spec, keys, meta, meta_row)
         wire_buttons(form)
-        s.TableLayout = 1               # WritingMode2.RL_TB — Arabic-first user base
     meta.IsVisible = False
 
     # keep the input tabs together: family sheet right after input_dashboards
@@ -1814,7 +1868,6 @@ def build_app():
     build_view(doc)
     build_search(doc)
     build_guide(doc)
-    get_or_add_sheet(doc, "search").TableLayout = 1   # RTL
     bilingualize_db_sheets(doc)                 # DB sheet tabs + headers -> bilingual
     for eng, ar in (("view_dashboards", SHEET_AR["view_dashboards"]),
                     ("search", SHEET_AR["search"]),
