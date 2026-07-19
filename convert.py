@@ -86,15 +86,26 @@ def list_spreadsheets():
     ]
 
 
+def canon(name):
+    """English token of a bilingual 'english | عربي' sheet/column name.
+
+    The workbook app renames tabs and headers bilingually; exports must use
+    the canonical English name (also: '|' is illegal in Windows filenames).
+    """
+    return str(name).split("|")[0].strip()
+
+
 def load_workbook(path):
     """Read a spreadsheet workbook into a dict of sheet_name → DataFrame.
 
     Uses the odf engine for .ods files and openpyxl for .xlsx.
     All sheets are read with header=None to preserve raw cell positions.
+    Sheet names are canonicalized (bilingual 'english | عربي' → 'english').
     """
     ext = Path(path).suffix.lower()
     engine = "odf" if ext == ".ods" else "openpyxl"
-    return pd.read_excel(path, sheet_name=None, engine=engine, header=None)
+    book = pd.read_excel(path, sheet_name=None, engine=engine, header=None)
+    return {canon(nm): df for nm, df in book.items()}
 
 
 def to_excel_coordinate(row_idx, col_idx):
@@ -138,7 +149,7 @@ def extract_table_data(df):
         if pd.isna(val) or str(val).strip() == "":
             headers.append(f"Column_{c}")
         else:
-            headers.append(str(val).strip())
+            headers.append(canon(val))     # bilingual 'id | المعرف' -> 'id'
 
     records = []
     for r in range(header_row_idx + 1, rows):
