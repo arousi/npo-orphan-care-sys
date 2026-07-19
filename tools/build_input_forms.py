@@ -13,8 +13,9 @@ Idempotent. It (re)builds, from exports/forms_spec.json:
     (for edit/delete) + fields + Save/Delete buttons, mapping to its canonical table;
   * a hidden `_form_meta` [form_key, field, table, in_sheet, ftype, in_row, in_col,
     fk_target, required] that drives the engine;
-  * `view_dashboards` with NO charts — facts computed by the macro RefreshView() and
-    written as plain values; layout/rows live in VIEW_ROWS + hidden `_view_meta`;
+  * `view_dashboards` — facts computed by the macro RefreshView() and written as
+    plain values (layout/rows live in VIEW_ROWS + hidden `_view_meta`), plus a
+    monthly in/out trend table and 4 embedded charts fed by those value cells;
   * an embedded Basic library `KahataynForms.Engine` (SubmitForm/DeleteRecord/RefreshView/
     ResolveFK/WriteTyped/Open_Event + Save_<key>/Del_<key> wrappers);
   * button wiring + the document `OnLoad` event -> RefreshView.
@@ -30,6 +31,7 @@ import uno
 from com.sun.star.script import ScriptEventDescriptor
 from com.sun.star.awt import Size as UnoSize
 from com.sun.star.awt import Point as UnoPoint
+from com.sun.star.awt import Rectangle as UnoRectangle
 from com.sun.star.beans import PropertyValue
 from com.sun.star.lang import Locale
 
@@ -115,6 +117,7 @@ VIEW_ROWS = [
     ("metric", "volunteers", "Volunteers   |   المتطوعون"),
     ("metric", "donors", "Donors   |   المتبرعون"),
     ("metric", "active_sponsorships", "Active sponsorships   |   الكفالات النشطة"),
+    ("metric", "orphans_unsponsored", "   active w/o sponsorship   |   نشطون بلا كفالة"),
     ("blank",),
     ("section", "FINANCIAL  (LYD)   |   المالية (د.ل)"),
     ("metric", "donations_total", "Total donations (in)   |   إجمالي التبرعات"),
@@ -147,7 +150,17 @@ SLOT_COLS = 3
 INPUT_BG = 0xFFFDE7
 HEADER_BG = 0x2980B9
 TITLE_BG = 0x2C3E50
+CLEAR_BG = 0x7F8C8D
 BTN_W, BTN_H = 3600, 700
+
+# Arabic half of each input sheet's title (tab names stay as-is)
+INPUT_TITLE_AR = {
+    "input_dashboards": "الإدخال الرئيسي",
+    "input_Donor-التبرع": "التبرعات والكفالات",
+    "input_Utility-المرفقات": "المستندات والمرفقات",
+}
+
+TREND_MONTHS = 6
 
 REFRESH_URI = ("vnd.sun.star.script:KahataynForms.Engine.RefreshView"
                "?language=Basic&location=document")
@@ -523,6 +536,21 @@ Sub DeleteRecord(sKey As String)
     RefreshView()
 End Sub
 
+Sub ClearForm(sKey As String)
+    Dim oMeta As Object, oIn As Object, n As Long, r As Long
+    oMeta = SheetByName("_form_meta")
+    If IsNull(oMeta) Then Exit Sub
+    n = LastRow(oMeta)
+    For r = 1 To n
+        If oMeta.getCellByPosition(0, r).getString() = sKey Then
+            oIn = SheetByName(oMeta.getCellByPosition(3, r).getString())
+            If Not IsNull(oIn) Then
+                oIn.getCellByPosition(CLng(oMeta.getCellByPosition(6, r).getValue()), CLng(oMeta.getCellByPosition(5, r).getValue())).setString("")
+            End If
+        End If
+    Next r
+End Sub
+
 ' ---------- dashboard compute (read each sheet once via getDataArray) ----------
 Function Grid(sName As String)
     Dim oS As Object, oCur As Object
@@ -603,6 +631,67 @@ Function CountTrue(grid, sCol As String) As Long
     CountTrue = n
 End Function
 
+' month key ("YYYY-MM") of a grid cell that is an ISO text date OR a real date
+Function MonthKeyOf(v) As String
+    If IsNumeric(v) Then
+        Dim dt As Date
+        dt = CDate(CDbl(v))
+        MonthKeyOf = Year(dt) & "-" & Right("0" & Month(dt), 2)
+    Else
+        MonthKeyOf = Left(Trim(CStr(v)), 7)
+    End If
+End Function
+
+' month key nBack months before the current month
+Function MonthKeyN(nBack As Integer) As String
+    Dim yy As Integer, mo As Integer
+    yy = Year(Now()) : mo = Month(Now()) - nBack
+    Do While mo < 1
+        mo = mo + 12 : yy = yy - 1
+    Loop
+    MonthKeyN = yy & "-" & Right("0" & mo, 2)
+End Function
+
+Function SumByMonth(grid, sDate As String, sAmt As String, sMonth As String) As Double
+    Dim cd As Integer, ca As Integer, r As Long, s As Double
+    If IsNull(grid) Then Exit Function
+    cd = ColIx(grid, sDate) : ca = ColIx(grid, sAmt)
+    If cd < 0 Or ca < 0 Then Exit Function
+    For r = 1 To UBound(grid)
+        If CStr(grid(r)(cd)) <> "" And MonthKeyOf(grid(r)(cd)) = sMonth Then
+            If IsNumeric(grid(r)(ca)) Then s = s + CDbl(grid(r)(ca))
+        End If
+    Next r
+    SumByMonth = s
+End Function
+
+' active orphans that have no active sponsorship
+Function UnsponsoredActive(orph, spn) As Long
+    Dim cId As Integer, cAct As Integer, cOr As Integer, cSt As Integer
+    Dim r As Long, r2 As Long, n As Long, hit As Boolean
+    If IsNull(orph) Then Exit Function
+    cId = ColIx(orph, "id") : cAct = ColIx(orph, "is_active")
+    If cId < 0 Or cAct < 0 Then Exit Function
+    cOr = -1 : cSt = -1
+    If Not IsNull(spn) Then
+        cOr = ColIx(spn, "orphan_id") : cSt = ColIx(spn, "status")
+    End If
+    For r = 1 To UBound(orph)
+        If IsTrue(orph(r)(cAct)) Then
+            hit = False
+            If cOr >= 0 And cSt >= 0 Then
+                For r2 = 1 To UBound(spn)
+                    If CStr(spn(r2)(cOr)) = CStr(orph(r)(cId)) And LCase(Trim(CStr(spn(r2)(cSt)))) = "active" Then
+                        hit = True : Exit For
+                    End If
+                Next r2
+            End If
+            If Not hit Then n = n + 1
+        End If
+    Next r
+    UnsponsoredActive = n
+End Function
+
 Sub RefreshView()
     Dim fam, orph, vol, don, spn, dn, dsb, asr
     fam = Grid("families") : orph = Grid("orphans") : vol = Grid("volunteers") : don = Grid("donors")
@@ -617,9 +706,15 @@ Sub RefreshView()
     oView = SheetByName("view_dashboards") : oVM = SheetByName("_view_meta")
     If IsNull(oView) Or IsNull(oVM) Then Exit Sub
     n = LastRow(oVM)
+    Dim trendStart As Long, trendRows As Long
+    trendStart = -1 : trendRows = 0
     For r = 1 To n
         m = oVM.getCellByPosition(0, r).getString()
-        If m <> "" Then
+        If m = "trend_start" Then
+            trendStart = CLng(oVM.getCellByPosition(1, r).getValue())
+        ElseIf m = "trend_rows" Then
+            trendRows = CLng(oVM.getCellByPosition(1, r).getValue())
+        ElseIf m <> "" Then
             nRow = CLng(oVM.getCellByPosition(1, r).getValue())
             Select Case m
                 Case "families" : v = CountRows(fam)
@@ -630,6 +725,7 @@ Sub RefreshView()
                 Case "volunteers" : v = CountRows(vol)
                 Case "donors" : v = CountRows(don)
                 Case "active_sponsorships" : v = CountStr(spn, "status", "active")
+                Case "orphans_unsponsored" : v = UnsponsoredActive(orph, spn)
                 Case "donations_total" : v = SumCol(dn, "amount")
                 Case "disbursed_total" : v = SumCol(dsb, "amount")
                 Case "balance" : v = SumCol(dn, "amount") - SumCol(dsb, "amount")
@@ -650,6 +746,19 @@ Sub RefreshView()
             oView.getCellByPosition(2, nRow).setValue(v)
         End If
     Next r
+
+    ' ---- monthly in/out trend (oldest month first) ----
+    If trendStart >= 0 And trendRows > 0 Then
+        Dim tIx As Integer, ky As String, tRow As Long
+        For tIx = trendRows - 1 To 0 Step -1
+            ky = MonthKeyN(tIx)
+            tRow = trendStart + (trendRows - 1 - tIx)
+            oView.getCellByPosition(1, tRow).setString(ky)
+            oView.getCellByPosition(2, tRow).setValue(SumByMonth(dn, "date", "amount", ky))
+            oView.getCellByPosition(3, tRow).setValue(SumByMonth(dsb, "payment_date", "amount", ky))
+        Next tIx
+    End If
+
     oView.getCellByPosition(1, 1).setString("Refreshed: " & NowStr() & "     |     Currency: LYD     |     auto-updates on save/open")
 End Sub
 
@@ -708,8 +817,10 @@ End Sub
 def build_basic(keys):
     wraps = []
     for k in keys:
-        wraps.append('Sub Save_%s()\n    SubmitForm("%s")\nEnd Sub\n\nSub Del_%s()\n    DeleteRecord("%s")\nEnd Sub'
-                     % (k, k, k, k))
+        wraps.append('Sub Save_%s()\n    SubmitForm("%s")\nEnd Sub\n\n'
+                     'Sub Del_%s()\n    DeleteRecord("%s")\nEnd Sub\n\n'
+                     'Sub Clear_%s()\n    ClearForm("%s")\nEnd Sub'
+                     % (k, k, k, k, k, k))
     return BASIC_ENGINE + "\n" + "\n\n".join(wraps) + "\n"
 
 
@@ -726,11 +837,47 @@ def inject_basic(doc, source):
         lib.insertByName("Engine", source)
 
 
+# ============================================================ cell validation
+def set_input_validation(cell, ftype, target, options):
+    """Dropdown list on select/bool cells + input-help messages on link/date cells.
+    Selects block wrong entries; bools don't (the engine's IsTrue also accepts
+    yes/no/true), links can't (id OR code OR name are all valid)."""
+    lst, blocking, title, msg = None, False, "", ""
+    if ftype == "select" and options:
+        lst, blocking = list(options), True
+        msg = "Choose one:  " + " / ".join(lst)
+    elif ftype == "bool":
+        lst = ["1", "0"]
+        title = "1 = yes | نعم    0 = no | لا"
+    elif ftype == "link" and target:
+        title = target
+        msg = "Enter an id, a code, or a name  |  معرف أو رمز أو اسم"
+    elif ftype == "date":
+        msg = "YYYY-MM-DD"
+    else:
+        return
+    val = cell.Validation
+    if lst:
+        val.Type = uno.Enum("com.sun.star.sheet.ValidationType", "LIST")
+        val.ShowList = 1                       # unsorted dropdown
+        val.setFormula1(";".join('"%s"' % o for o in lst))
+        val.ShowErrorMessage = blocking
+        if blocking:
+            val.ErrorTitle = "Kahatayn"
+            val.ErrorMessage = "Choose one of:  " + " / ".join(lst)
+    if title or msg:
+        val.ShowInputMessage = True
+        val.InputTitle = title
+        val.InputMessage = msg
+    cell.Validation = val
+
+
 # ============================================================ render input sheet
 def render_sheet(doc, sheet, sheet_name, spec, keys, meta, meta_row):
     sheet.getCellRangeByName("A1:BZ400").merge(False)   # drop merges from a prior build
     tc = sheet.getCellByPosition(0, 0)
-    tc.setString("Kahatayn - Data Entry  |  %s" % sheet_name)
+    tc.setString("Kahatayn - Data Entry  |  كهاتين - %s"
+                 % INPUT_TITLE_AR.get(sheet_name, sheet_name))
     tc.CharWeight = 150
     tc.CharHeight = 13
     form = get_form(doc, sheet)
@@ -751,14 +898,17 @@ def render_sheet(doc, sheet, sheet_name, spec, keys, meta, meta_row):
             h.IsTextWrapped = True
             # span the header across label+input so long bilingual titles fit
             sheet.getCellRangeByPosition(lc, band_top, ic, band_top).merge(True)
-            rows = [("id", "id — for edit/delete | المعرف", "id", "", 0)]
+            rows = [("id", "id — for edit/delete | المعرف", "id", "", 0, None)]
             for fld in fields:
                 rows.append((fld["name"], "%s | %s" % (fld["label_en"], fld["label_ar"]),
-                             fld["type"], fld.get("target", ""), 1 if fld.get("required") else 0))
-            for i, (fname, label, ftype, target, required) in enumerate(rows):
+                             fld["type"], fld.get("target", ""),
+                             1 if fld.get("required") else 0, fld.get("options")))
+            for i, (fname, label, ftype, target, required, options) in enumerate(rows):
                 row = band_top + 1 + i
                 sheet.getCellByPosition(lc, row).setString(label)
-                sheet.getCellByPosition(ic, row).CellBackColor = INPUT_BG
+                in_cell = sheet.getCellByPosition(ic, row)
+                in_cell.CellBackColor = INPUT_BG
+                set_input_validation(in_cell, ftype, target, options)
                 meta.getCellByPosition(0, meta_row).setString(key)
                 meta.getCellByPosition(1, meta_row).setString(fname)
                 meta.getCellByPosition(2, meta_row).setString(f["table"])
@@ -774,8 +924,11 @@ def render_sheet(doc, sheet, sheet_name, spec, keys, meta, meta_row):
                        sheet.getCellByPosition(lc, btn_row), 0x27AE60)
             add_button(doc, sheet, form, "btn_del_" + key, "Delete | حذف",
                        sheet.getCellByPosition(ic, btn_row), 0xC0392B)
+            # +2 rows so the 7mm-tall button clears Save above it
+            add_button(doc, sheet, form, "btn_clear_" + key, "Clear | مسح",
+                       sheet.getCellByPosition(lc, btn_row + 2), CLEAR_BG)
             max_rows = max(max_rows, len(rows))
-        band_top = band_top + 1 + max_rows + 3
+        band_top = band_top + 1 + max_rows + 5   # room for the two button rows
     # widths
     cols = sheet.getColumns()
     for slot in range(FORMS_PER_BAND):
@@ -793,6 +946,8 @@ def wire_buttons(form):
             macro = "Save_" + nm[len("btn_save_"):]
         elif nm.startswith("btn_del_"):
             macro = "Del_" + nm[len("btn_del_"):]
+        elif nm.startswith("btn_clear_"):
+            macro = "Clear_" + nm[len("btn_clear_"):]
         elif nm == "btn_refresh":
             macro = "RefreshView"
         elif nm == "btn_search":
@@ -806,6 +961,27 @@ def wire_buttons(form):
         ev.ScriptCode = ("vnd.sun.star.script:KahataynForms.Engine.%s"
                          "?language=Basic&location=document") % macro
         form.registerScriptEvent(i, ev)
+
+
+# ============================================================ charts
+def add_view_chart(v, name, a1, x, y, title, columns=False, col_headers=False):
+    """Embedded chart over already-laid-out value cells (macro refreshes the
+    cells; the chart follows). columns=True -> vertical columns, else horizontal
+    bars (long bilingual labels read better horizontally)."""
+    rect = UnoRectangle()
+    rect.X, rect.Y, rect.Width, rect.Height = x, y, 11000, 6600
+    addr = v.getCellRangeByName(a1).getRangeAddress()
+    charts = v.Charts
+    if charts.hasByName(name):
+        charts.removeByName(name)
+    charts.addNewByName(name, rect, (addr,), col_headers, True)
+    ch = charts.getByName(name).getEmbeddedObject()
+    diag = ch.createInstance("com.sun.star.chart.BarDiagram")
+    diag.Vertical = not columns
+    ch.setDiagram(diag)
+    ch.HasMainTitle = True
+    ch.Title.String = title
+    ch.HasLegend = col_headers
 
 
 # ============================================================ build view sheet
@@ -826,6 +1002,7 @@ def build_view(doc):
         mk = None
     row = 0
     vmrow = 1
+    mrows = {}                      # metric key -> sheet row (for chart ranges)
     for entry in VIEW_ROWS:
         kind = entry[0]
         if kind == "title":
@@ -857,11 +1034,58 @@ def build_view(doc):
             vm.getCellByPosition(0, vmrow).setString(key)
             vm.getCellByPosition(1, vmrow).setValue(row)
             vmrow += 1
+            mrows[key] = row
         row += 1
+
+    # ---- monthly in/out trend table (RefreshView fills the values) ----
+    row += 1
+    c = v.getCellByPosition(1, row)
+    c.setString("LAST %d MONTHS (LYD)   |   آخر %d أشهر (د.ل)"
+                % (TREND_MONTHS, TREND_MONTHS))
+    c.CharWeight = 150
+    c.CharColor = 0xFFFFFF
+    c.CellBackColor = HEADER_BG
+    row += 1
+    trend_hdr = row
+    for j, h in enumerate(["Month | الشهر", "In (donations) | تبرعات",
+                           "Out (disbursed) | مصروفات"]):
+        hc = v.getCellByPosition(1 + j, row)
+        hc.setString(h)
+        hc.CharWeight = 150
+        hc.CellBackColor = 0xD5DBDB
+    trend_start = row + 1
+    if mk is not None:
+        for tr in range(trend_start, trend_start + TREND_MONTHS):
+            v.getCellByPosition(2, tr).NumberFormat = mk
+            v.getCellByPosition(3, tr).NumberFormat = mk
+    vm.getCellByPosition(0, vmrow).setString("trend_start")
+    vm.getCellByPosition(1, vmrow).setValue(trend_start)
+    vmrow += 1
+    vm.getCellByPosition(0, vmrow).setString("trend_rows")
+    vm.getCellByPosition(1, vmrow).setValue(TREND_MONTHS)
+    vmrow += 1
+
     vm.IsVisible = False
     # column widths + title/refresh merges
     v.getColumns().getByIndex(1).Width = 7200
     v.getColumns().getByIndex(2).Width = 3200
+    v.getColumns().getByIndex(3).Width = 3200
+
+    # ---- charts over the metric cells (1-based A1 rows = 0-based row + 1) ----
+    cx = 16300
+    add_view_chart(v, "chart_spons",
+                   "B%d:C%d" % (mrows["spons_yearly"] + 1, mrows["spons_onetime"] + 1),
+                   cx, 2500, "Sponsorships by type | الكفالات حسب النوع")
+    add_view_chart(v, "chart_family",
+                   "B%d:C%d" % (mrows["fam_active"] + 1, mrows["fam_completed"] + 1),
+                   cx, 9400, "Families by status | الأسر حسب الحالة")
+    add_view_chart(v, "chart_method",
+                   "B%d:C%d" % (mrows["cash"] + 1, mrows["bank_transfer"] + 1),
+                   cx, 16300, "Donations by method | التبرعات حسب الطريقة")
+    add_view_chart(v, "chart_trend",
+                   "B%d:D%d" % (trend_hdr + 1, trend_start + TREND_MONTHS),
+                   cx, 23200, "Monthly in/out | الوارد والصادر شهرياً",
+                   columns=True, col_headers=True)
     for a1 in ("B1:H1", "B2:H2"):
         v.getCellRangeByName(a1).merge(False)
         v.getCellRangeByName(a1).merge(True)

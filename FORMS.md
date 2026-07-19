@@ -40,17 +40,24 @@ everything, built by `tools/build_input_forms.py`.
     Orphan, Volunteer, Assessment
   - `input_Donor-التبرع` — Donor, Donation, Sponsorship, Disbursement
   - `input_Utility-المرفقات` — Document
-- Each form is a bilingual (EN/AR) block with an `id` row and two buttons —
-  **Save | حفظ** and **Delete | حذف**:
+- Each form is a bilingual (EN/AR) block with an `id` row and three buttons —
+  **Save | حفظ**, **Delete | حذف** and **Clear | مسح**:
   - **Save**, `id` blank → insert a new row (fresh id); `id` filled → update that
     row (blank fields are left unchanged).
   - **Delete** → remove the row with that `id` (asks to confirm first).
+  - **Clear** → blank every input cell of that form (nothing is saved).
   - **Link fields** accept the target's numeric id, its code (`donor_code` /
     `family_code` / `volunteer_code`) or, for a person, `First Last` — resolved to
     the id automatically. An unresolvable link is **rejected**, never stored wrong.
-- **`view_dashboards`** — facts (counts, money totals, breakdowns) are computed by the
-  Basic sub `RefreshView()` and written as **plain values (no charts, no formulas)**.
-  It refreshes after every Save/Delete, on document open (`OnLoad`), and via the
+  - **Input cells guide you**: select fields have a dropdown that blocks wrong
+    entries, booleans a `1/0` dropdown, link fields an on-select hint (id / code /
+    name), date fields a `YYYY-MM-DD` hint.
+- **`view_dashboards`** — facts (counts, money totals, breakdowns, active orphans
+  without a sponsorship, and a last-6-months in/out table) are computed by the Basic
+  sub `RefreshView()` and written as **plain values (no formulas)**; four embedded
+  charts (sponsorships by type, families by status, donations by method, monthly
+  in/out) read those value cells, so they update on every refresh. It refreshes
+  after every Save/Delete, on document open (`OnLoad`), and via the
   **Refresh | تحديث** button.
 - Hidden `_form_meta` and `_view_meta` sheets drive the engine (don't edit by hand).
 
