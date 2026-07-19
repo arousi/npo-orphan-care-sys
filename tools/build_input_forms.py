@@ -2072,7 +2072,7 @@ def build_followup(doc):
     add_button(doc, fu, "btn_fu_goto", "فتح السجل",
                fu.getCellByPosition(5, 1), 0x27AE60, "GoToResult")
     add_button(doc, fu, "btn_fu_refresh", "تحديث",
-               fu.getCellByPosition(6, 1), 0x2980B9, "RefreshView")
+               fu.getCellByPosition(8, 1), 0x2980B9, "RefreshView")
     ensure_zebra_style(doc)
     band = fu.getCellRangeByPosition(0, 3, 4, 600)
     cf = band.ConditionalFormat
