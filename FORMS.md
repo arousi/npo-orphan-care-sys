@@ -34,14 +34,20 @@ An embedded Basic library **`KahataynForms.Engine`** (stored inside the document
 everything, built by `tools/build_input_forms.py`.
 
 **What's in the workbook**
-- Three **input sheets**, each mapping its forms to the canonical entity tables
-  (domain split, set by `SHEET_ASSIGN` in `tools/build_input_forms.py`):
-  - `input_dashboards` — Person, Contact, Bank Account, Family, Representative,
-    Orphan, Volunteer, Assessment
-  - `input_Donor-التبرع` — Donor, Donation, Sponsorship, Disbursement
-  - `input_Utility-المرفقات` — Document
-- Each form is a bilingual (EN/AR) block with an `id` row and three buttons —
-  **Save | حفظ**, **Delete | حذف** and **Clear | مسح**:
+- Four **input sheets**, organized by WORKFLOW (not by table — set by
+  `SHEET_ASSIGN` in `tools/build_input_forms.py`): register a person and give
+  them a role without leaving the sheet; the family workflow lives alone.
+  - `input_dashboards` (people & roles) — Person, Representative (guardian),
+    Orphan, Donor, Volunteer
+  - `input_Family-الأسرة` — Family, Assessment
+  - `input_Donor-التبرع` (money) — Donation, Sponsorship, Disbursement
+  - `input_Utility-المرفقات` — Contact, Bank Account, Document
+- Each form is a bilingual (EN/AR) block with an `id` row and four buttons —
+  **Load | تحميل**, **Save | حفظ**, **Clear | مسح**, **Delete | حذف**:
+  - **Load** (the patch flow) → type an **id, a code, or a name** into the id
+    cell, click Load: the form fills with the record's current values. Edit any
+    field, hit **Save** — only what you changed is patched; no hunting through
+    the data sheets.
   - **Save**, `id` blank → insert a new row (fresh id); `id` filled → update that
     row (blank fields are left unchanged).
   - **Delete** → remove the row with that `id` (asks to confirm first).
@@ -52,13 +58,18 @@ everything, built by `tools/build_input_forms.py`.
   - **Input cells guide you**: select fields have a dropdown that blocks wrong
     entries, booleans a `1/0` dropdown, link fields an on-select hint (id / code /
     name), date fields a `YYYY-MM-DD` hint.
-- **`view_dashboards`** — facts (counts, money totals, breakdowns, active orphans
-  without a sponsorship, and a last-6-months in/out table) are computed by the Basic
-  sub `RefreshView()` and written as **plain values (no formulas)**; four embedded
-  charts (sponsorships by type, families by status, donations by method, monthly
-  in/out) read those value cells, so they update on every refresh. It refreshes
-  after every Save/Delete, on document open (`OnLoad`), and via the
-  **Refresh | تحديث** button.
+- **Computed eligibility (cascades):** `assessments.is_accepted` is **never typed**
+  — it is not on the form. On every refresh the engine recomputes it for EVERY
+  assessment row: `net income (5 income fields − 6 expense fields) ≤ max_net_income`
+  from the **`eligibility_criteria`** sheet (row 2 is the NPO's config — seeded at
+  500 LYD, edit it and every family's eligibility recascades on the next refresh).
+- **`view_dashboards`** — facts computed by the Basic sub `RefreshView()` and
+  written as **plain values (no formulas)**: key figures, an **ALERTS** section
+  (orphans turning 18 within 6 months, orphans without a kafeel, kafalas expiring
+  within 60 days, families eligible by latest assessment + the live threshold),
+  money totals, breakdowns, and a last-6-months in/out table; four embedded charts
+  read those cells and update on every refresh. Refreshes after every Save/Delete,
+  on document open (`OnLoad`), and via the **Refresh | تحديث** button.
 - Hidden `_form_meta` and `_view_meta` sheets drive the engine (don't edit by hand).
 
 **Rebuild it** (idempotent — re-run after editing `forms_spec.json` or `SHEET_ASSIGN`):

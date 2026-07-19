@@ -1,36 +1,23 @@
 {
-  "cities": {
-    "sheet_name": "cities",
+  "schools": {
+    "sheet_name": "schools",
     "values": [
       {
         "id": "1",
-        "name": "Tripoli"
+        "name": "Al-Nahda School",
+        "city_id": "1"
       },
       {
         "id": "2",
-        "name": "Zawia"
+        "name": "Tripoli Primary",
+        "city_id": "1"
       },
       {
         "id": "3",
-        "name": "Misurata"
-      },
-      {
-        "id": "4",
-        "name": "Zintan"
-      },
-      {
-        "id": "5",
-        "name": "Tarhuna"
-      },
-      {
-        "id": "6",
-        "name": "Tajura"
+        "name": "Misurata Central",
+        "city_id": "3"
       }
     ]
-  },
-  "schools": {
-    "sheet_name": "schools",
-    "values": []
   },
   "banks": {
     "sheet_name": "banks",
@@ -65,31 +52,6 @@
         "id": "2",
         "name": "bank transfer",
         "is_recurring": "0"
-      }
-    ]
-  },
-  "document_types": {
-    "sheet_name": "document_types",
-    "values": [
-      {
-        "id": "1",
-        "name": "National ID"
-      },
-      {
-        "id": "2",
-        "name": "Passport"
-      },
-      {
-        "id": "3",
-        "name": "Medical Report"
-      },
-      {
-        "id": "4",
-        "name": "Death Certificate"
-      },
-      {
-        "id": "5",
-        "name": "Birth Certificate"
       }
     ]
   },

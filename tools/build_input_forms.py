@@ -38,17 +38,24 @@ from com.sun.star.lang import Locale
 HERE = os.path.dirname(os.path.abspath(__file__))
 SPEC = os.path.join(HERE, "..", "exports", "forms_spec.json")
 
-# ---- form -> input sheet (domain split; edit here to move a form) ----
+# ---- form -> input sheet (workflow split; edit here to move a form) ----
+# UX rule: a person and every role they can take (orphan / guardian / donor /
+# volunteer) live on ONE sheet; the family workflow (family + assessment) has
+# its own sheet; money moves together; attachments/contact details together.
 DEFAULT_SHEET = "input_dashboards"
 SHEET_ASSIGN = {
-    "person": "input_dashboards", "contact": "input_dashboards",
-    "bank_account": "input_dashboards", "family": "input_dashboards",
-    "representative": "input_dashboards", "orphan": "input_dashboards",
-    "volunteer": "input_dashboards", "assessment": "input_dashboards",
-    "donor": "input_Donor-التبرع", "donation": "input_Donor-التبرع",
-    "sponsorship": "input_Donor-التبرع", "disbursement": "input_Donor-التبرع",
+    "person": "input_dashboards", "orphan": "input_dashboards",
+    "representative": "input_dashboards", "donor": "input_dashboards",
+    "volunteer": "input_dashboards",
+    "family": "input_Family-الأسرة", "assessment": "input_Family-الأسرة",
+    "donation": "input_Donor-التبرع", "sponsorship": "input_Donor-التبرع",
+    "disbursement": "input_Donor-التبرع",
+    "contact": "input_Utility-المرفقات", "bank_account": "input_Utility-المرفقات",
     "document": "input_Utility-المرفقات",
 }
+
+# fields the engine computes — never rendered as inputs, never saved from a form
+COMPUTED_FIELDS = {("assessment", "is_accepted")}
 
 # ---- Arabic names for DB sheet tabs (+ a couple of app sheets) ----
 SHEET_AR = {
@@ -117,7 +124,13 @@ VIEW_ROWS = [
     ("metric", "volunteers", "Volunteers   |   المتطوعون"),
     ("metric", "donors", "Donors   |   المتبرعون"),
     ("metric", "active_sponsorships", "Active sponsorships   |   الكفالات النشطة"),
-    ("metric", "orphans_unsponsored", "   active w/o sponsorship   |   نشطون بلا كفالة"),
+    ("blank",),
+    ("section", "ALERTS   |   تنبيهات"),
+    ("metric", "turning_18", "Orphans turning 18 (within 6 months)   |   أيتام سيبلغون 18 (خلال 6 أشهر)"),
+    ("metric", "orphans_unsponsored", "Orphans without a kafeel   |   أيتام بلا كفيل"),
+    ("metric", "expiring_kafala", "Kafalas expiring (within 60 days)   |   كفالات تنتهي (خلال 60 يوماً)"),
+    ("metric", "families_eligible", "Families eligible (latest assessment)   |   الأسر المستحقة (آخر تقييم)"),
+    ("metric", "elig_threshold", "Eligibility threshold: net income ≤   |   حد الاستحقاق: صافي الدخل ≤"),
     ("blank",),
     ("section", "FINANCIAL  (LYD)   |   المالية (د.ل)"),
     ("metric", "donations_total", "Total donations (in)   |   إجمالي التبرعات"),
@@ -126,7 +139,6 @@ VIEW_ROWS = [
     ("metric", "hh_income", "Household income (assessed)   |   دخل الأسر المقيَّمة"),
     ("metric", "hh_expenses", "Household expenses (assessed)   |   مصاريف الأسر المقيَّمة"),
     ("metric", "avg_net", "Avg net income / assessment   |   متوسط صافي الدخل"),
-    ("metric", "families_accepted", "Families accepted   |   الأسر المقبولة"),
     ("blank",),
     ("section", "SPONSORSHIPS BY TYPE   |   الكفالات حسب النوع"),
     ("metric", "spons_yearly", "Yearly   |   سنوية"),
@@ -143,7 +155,10 @@ VIEW_ROWS = [
     ("metric", "bank_transfer", "Bank transfer   |   تحويل مصرفي"),
 ]
 MONEY_METRICS = {"donations_total", "disbursed_total", "balance", "hh_income",
-                 "hh_expenses", "avg_net", "cash", "bank_transfer"}
+                 "hh_expenses", "avg_net", "cash", "bank_transfer", "elig_threshold"}
+
+# alert metric values get an amber background so they stand out
+ALERT_METRICS = {"turning_18", "orphans_unsponsored", "expiring_kafala"}
 
 FORMS_PER_BAND = 4
 SLOT_COLS = 3
@@ -155,8 +170,9 @@ BTN_W, BTN_H = 3600, 700
 
 # Arabic half of each input sheet's title (tab names stay as-is)
 INPUT_TITLE_AR = {
-    "input_dashboards": "الإدخال الرئيسي",
-    "input_Donor-التبرع": "التبرعات والكفالات",
+    "input_dashboards": "الأشخاص والأدوار",
+    "input_Family-الأسرة": "الأسرة والتقييم",
+    "input_Donor-التبرع": "الكفالات والتبرعات",
     "input_Utility-المرفقات": "المستندات والمرفقات",
 }
 
@@ -536,6 +552,54 @@ Sub DeleteRecord(sKey As String)
     RefreshView()
 End Sub
 
+' Load an existing record into its form: type an id, a code, or a name into the
+' id cell, click Load, edit what you need, then Save (Save updates by id).
+Sub LoadForm(sKey As String)
+    Dim oMeta As Object, oIn As Object, oT As Object
+    Dim n As Long, r As Long, sTable As String, sInSheet As String, sId As String
+    Dim nR As Long, nC As Long, sField As String, tCol As Integer, tRow As Long
+    oMeta = SheetByName("_form_meta")
+    If IsNull(oMeta) Then Exit Sub
+    n = LastRow(oMeta)
+
+    ' pass 1: find the form's table + id cell, resolve what the user typed
+    For r = 1 To n
+        If oMeta.getCellByPosition(0, r).getString() = sKey And oMeta.getCellByPosition(1, r).getString() = "id" Then
+            sTable = oMeta.getCellByPosition(2, r).getString()
+            sInSheet = oMeta.getCellByPosition(3, r).getString()
+            nR = CLng(oMeta.getCellByPosition(5, r).getValue())
+            nC = CLng(oMeta.getCellByPosition(6, r).getValue())
+            Exit For
+        End If
+    Next r
+    If sTable = "" Then Exit Sub
+    oIn = SheetByName(sInSheet)
+    sId = Trim(oIn.getCellByPosition(nC, nR).getString())
+    If sId = "" Then
+        MsgBox "Type an id, a code, or a name into the id cell, then click Load." & Chr(10) & "اكتب المعرف أو الرمز أو الاسم في خانة المعرف ثم اضغط تحميل", 48, "Kahatayn"
+        Exit Sub
+    End If
+    If Not IsNumeric(sId) Then sId = ResolveFK(sTable, sId)
+    oT = SheetByName(sTable)
+    tRow = FindRowById(oT, sId)
+    If tRow < 0 Then
+        MsgBox "'" & sId & "' not found in " & sTable & ".", 48, "Kahatayn"
+        Exit Sub
+    End If
+    oIn.getCellByPosition(nC, nR).setString(CStr(sId))
+
+    ' pass 2: copy every field of that row into the form
+    For r = 1 To n
+        If oMeta.getCellByPosition(0, r).getString() = sKey And oMeta.getCellByPosition(1, r).getString() <> "id" Then
+            sField = oMeta.getCellByPosition(1, r).getString()
+            tCol = HeaderCol(oT, sField)
+            If tCol >= 0 Then
+                oIn.getCellByPosition(CLng(oMeta.getCellByPosition(6, r).getValue()), CLng(oMeta.getCellByPosition(5, r).getValue())).setString(oT.getCellByPosition(tCol, tRow).getString())
+            End If
+        End If
+    Next r
+End Sub
+
 Sub ClearForm(sKey As String)
     Dim oMeta As Object, oIn As Object, n As Long, r As Long
     oMeta = SheetByName("_form_meta")
@@ -631,6 +695,140 @@ Function CountTrue(grid, sCol As String) As Long
     CountTrue = n
 End Function
 
+' date value (Basic date serial as Double) of an ISO text date or a real date; 0 if unparseable
+Function AsDateVal(v) As Double
+    Dim s As String
+    If IsNumeric(v) Then
+        If CDbl(v) > 0 Then AsDateVal = CDbl(v)
+        Exit Function
+    End If
+    s = Trim(CStr(v))
+    If Len(s) >= 10 Then
+        If IsNumeric(Left(s, 4)) And IsNumeric(Mid(s, 6, 2)) And IsNumeric(Mid(s, 9, 2)) Then
+            AsDateVal = CDbl(DateSerial(CInt(Left(s, 4)), CInt(Mid(s, 6, 2)), CInt(Mid(s, 9, 2))))
+        End If
+    End If
+End Function
+
+' active, not-yet-adult orphans whose age is >= 17.5 years (needs persons.birth_date)
+Function TurningEighteen(orph, per) As Long
+    Dim cAct As Integer, cAd As Integer, cPid As Integer, cId As Integer, cBd As Integer
+    Dim r As Long, r2 As Long, n As Long, bd As Double, agev As Double
+    If IsNull(orph) Or IsNull(per) Then Exit Function
+    cAct = ColIx(orph, "is_active") : cAd = ColIx(orph, "is_adult") : cPid = ColIx(orph, "person_id")
+    cId = ColIx(per, "id") : cBd = ColIx(per, "birth_date")
+    If cAct < 0 Or cAd < 0 Or cPid < 0 Or cId < 0 Or cBd < 0 Then Exit Function
+    For r = 1 To UBound(orph)
+        If IsTrue(orph(r)(cAct)) And Not IsTrue(orph(r)(cAd)) Then
+            For r2 = 1 To UBound(per)
+                If CStr(per(r2)(cId)) = CStr(orph(r)(cPid)) Then
+                    bd = AsDateVal(per(r2)(cBd))
+                    If bd > 0 Then
+                        agev = (CDbl(Now()) - bd) / 365.25
+                        If agev >= 17.5 Then n = n + 1
+                    End If
+                    Exit For
+                End If
+            Next r2
+        End If
+    Next r
+    TurningEighteen = n
+End Function
+
+' active sponsorships whose end_date is within 60 days (or already past)
+Function ExpiringKafala(spn) As Long
+    Dim cSt As Integer, cEd As Integer, r As Long, n As Long, endv As Double
+    If IsNull(spn) Then Exit Function
+    cSt = ColIx(spn, "status") : cEd = ColIx(spn, "end_date")
+    If cSt < 0 Or cEd < 0 Then Exit Function
+    For r = 1 To UBound(spn)
+        If LCase(Trim(CStr(spn(r)(cSt)))) = "active" Then
+            endv = AsDateVal(spn(r)(cEd))
+            If endv > 0 Then
+                If endv - CDbl(Now()) <= 60 Then n = n + 1
+            End If
+        End If
+    Next r
+    ExpiringKafala = n
+End Function
+
+' eligibility threshold = max_net_income of the first eligibility_criteria row
+Function EligThreshold() As Double
+    Dim g, cT As Integer, r As Long
+    g = Grid("eligibility_criteria")
+    If IsNull(g) Then Exit Function
+    cT = ColIx(g, "max_net_income")
+    If cT < 0 Then Exit Function
+    For r = 1 To UBound(g)
+        If IsNumeric(g(r)(cT)) Then
+            EligThreshold = CDbl(g(r)(cT))
+            Exit Function
+        End If
+    Next r
+End Function
+
+' recompute is_accepted for EVERY assessment row: net income <= threshold.
+' This is THE eligibility rule — is_accepted is never typed by hand, so any
+' change to an assessment or to eligibility_criteria cascades on next refresh.
+Sub RecalcEligibility()
+    Dim oA As Object, r As Long, n As Long, thr As Double, net As Double
+    Dim cSal As Integer, cSide As Integer, cDam As Integer, cTad As Integer, cChi As Integer
+    Dim cRen As Integer, cUti As Integer, cFoo As Integer, cEdu As Integer, cHea As Integer, cOth As Integer, cAcc As Integer
+    oA = SheetByName("assessments")
+    If IsNull(oA) Then Exit Sub
+    cSal = HeaderCol(oA, "salary") : cSide = HeaderCol(oA, "side_income")
+    cDam = HeaderCol(oA, "gov_support_daman") : cTad = HeaderCol(oA, "gov_support_tadamun")
+    cChi = HeaderCol(oA, "gov_support_child") : cRen = HeaderCol(oA, "rent")
+    cUti = HeaderCol(oA, "utilities") : cFoo = HeaderCol(oA, "food")
+    cEdu = HeaderCol(oA, "education") : cHea = HeaderCol(oA, "health")
+    cOth = HeaderCol(oA, "other_expenses") : cAcc = HeaderCol(oA, "is_accepted")
+    If cAcc < 0 Then Exit Sub
+    thr = EligThreshold()
+    n = LastRow(oA)
+    For r = 1 To n
+        If Trim(oA.getCellByPosition(0, r).getString()) <> "" Then
+            net = oA.getCellByPosition(cSal, r).getValue() + oA.getCellByPosition(cSide, r).getValue() _
+                + oA.getCellByPosition(cDam, r).getValue() + oA.getCellByPosition(cTad, r).getValue() _
+                + oA.getCellByPosition(cChi, r).getValue() _
+                - oA.getCellByPosition(cRen, r).getValue() - oA.getCellByPosition(cUti, r).getValue() _
+                - oA.getCellByPosition(cFoo, r).getValue() - oA.getCellByPosition(cEdu, r).getValue() _
+                - oA.getCellByPosition(cHea, r).getValue() - oA.getCellByPosition(cOth, r).getValue()
+            If net <= thr Then
+                oA.getCellByPosition(cAcc, r).setValue(1)
+            Else
+                oA.getCellByPosition(cAcc, r).setValue(0)
+            End If
+        End If
+    Next r
+End Sub
+
+' families whose LATEST assessment (highest id) is accepted
+Function EligibleFamilies(asr) As Long
+    Dim cFam As Integer, cId As Integer, cAcc As Integer
+    Dim r As Long, r2 As Long, n As Long, best As Double, bestAcc As Boolean, seen As String, fid As String
+    If IsNull(asr) Then Exit Function
+    cFam = ColIx(asr, "family_id") : cId = ColIx(asr, "id") : cAcc = ColIx(asr, "is_accepted")
+    If cFam < 0 Or cId < 0 Or cAcc < 0 Then Exit Function
+    seen = "|"
+    For r = 1 To UBound(asr)
+        fid = CStr(asr(r)(cFam))
+        If fid <> "" And InStr(seen, "|" & fid & "|") = 0 Then
+            seen = seen & fid & "|"
+            best = -1 : bestAcc = False
+            For r2 = 1 To UBound(asr)
+                If CStr(asr(r2)(cFam)) = fid And IsNumeric(asr(r2)(cId)) Then
+                    If CDbl(asr(r2)(cId)) > best Then
+                        best = CDbl(asr(r2)(cId))
+                        bestAcc = IsTrue(asr(r2)(cAcc))
+                    End If
+                End If
+            Next r2
+            If bestAcc Then n = n + 1
+        End If
+    Next r
+    EligibleFamilies = n
+End Function
+
 ' month key ("YYYY-MM") of a grid cell that is an ISO text date OR a real date
 Function MonthKeyOf(v) As String
     If IsNumeric(v) Then
@@ -693,9 +891,12 @@ Function UnsponsoredActive(orph, spn) As Long
 End Function
 
 Sub RefreshView()
-    Dim fam, orph, vol, don, spn, dn, dsb, asr
+    RecalcEligibility()   ' cascade FIRST so the grids below read fresh values
+
+    Dim fam, orph, vol, don, spn, dn, dsb, asr, per
     fam = Grid("families") : orph = Grid("orphans") : vol = Grid("volunteers") : don = Grid("donors")
     spn = Grid("sponsorships") : dn = Grid("donations") : dsb = Grid("disbursements") : asr = Grid("assessments")
+    per = Grid("persons")
 
     Dim income As Double, expenses As Double, na As Long
     income = SumCol(asr, "salary") + SumCol(asr, "side_income") + SumCol(asr, "gov_support_daman") + SumCol(asr, "gov_support_tadamun") + SumCol(asr, "gov_support_child")
@@ -726,13 +927,16 @@ Sub RefreshView()
                 Case "donors" : v = CountRows(don)
                 Case "active_sponsorships" : v = CountStr(spn, "status", "active")
                 Case "orphans_unsponsored" : v = UnsponsoredActive(orph, spn)
+                Case "turning_18" : v = TurningEighteen(orph, per)
+                Case "expiring_kafala" : v = ExpiringKafala(spn)
+                Case "families_eligible" : v = EligibleFamilies(asr)
+                Case "elig_threshold" : v = EligThreshold()
                 Case "donations_total" : v = SumCol(dn, "amount")
                 Case "disbursed_total" : v = SumCol(dsb, "amount")
                 Case "balance" : v = SumCol(dn, "amount") - SumCol(dsb, "amount")
                 Case "hh_income" : v = income
                 Case "hh_expenses" : v = expenses
                 Case "avg_net" : If na > 0 Then v = (income - expenses) / na Else v = 0
-                Case "families_accepted" : v = CountTrue(asr, "is_accepted")
                 Case "spons_yearly" : v = CountNum(spn, "sponsorship_type_id", 1)
                 Case "spons_monthly" : v = CountNum(spn, "sponsorship_type_id", 2)
                 Case "spons_onetime" : v = CountNum(spn, "sponsorship_type_id", 3)
@@ -819,8 +1023,9 @@ def build_basic(keys):
     for k in keys:
         wraps.append('Sub Save_%s()\n    SubmitForm("%s")\nEnd Sub\n\n'
                      'Sub Del_%s()\n    DeleteRecord("%s")\nEnd Sub\n\n'
-                     'Sub Clear_%s()\n    ClearForm("%s")\nEnd Sub'
-                     % (k, k, k, k, k, k))
+                     'Sub Clear_%s()\n    ClearForm("%s")\nEnd Sub\n\n'
+                     'Sub Load_%s()\n    LoadForm("%s")\nEnd Sub'
+                     % (k, k, k, k, k, k, k, k))
     return BASIC_ENGINE + "\n" + "\n\n".join(wraps) + "\n"
 
 
@@ -898,8 +1103,10 @@ def render_sheet(doc, sheet, sheet_name, spec, keys, meta, meta_row):
             h.IsTextWrapped = True
             # span the header across label+input so long bilingual titles fit
             sheet.getCellRangeByPosition(lc, band_top, ic, band_top).merge(True)
-            rows = [("id", "id — for edit/delete | المعرف", "id", "", 0, None)]
+            rows = [("id", "id — load/edit/delete | المعرف", "id", "", 0, None)]
             for fld in fields:
+                if (key, fld["name"]) in COMPUTED_FIELDS:
+                    continue                       # engine computes it; never typed
                 rows.append((fld["name"], "%s | %s" % (fld["label_en"], fld["label_ar"]),
                              fld["type"], fld.get("target", ""),
                              1 if fld.get("required") else 0, fld.get("options")))
@@ -920,13 +1127,15 @@ def render_sheet(doc, sheet, sheet_name, spec, keys, meta, meta_row):
                 meta.getCellByPosition(8, meta_row).setValue(required)
                 meta_row += 1
             btn_row = band_top + 1 + len(rows)
+            # 2x2 grid; second row +2 so the 7mm-tall buttons don't overlap
+            add_button(doc, sheet, form, "btn_load_" + key, "Load | تحميل",
+                       sheet.getCellByPosition(lc, btn_row), 0x2980B9)
             add_button(doc, sheet, form, "btn_save_" + key, "Save | حفظ",
-                       sheet.getCellByPosition(lc, btn_row), 0x27AE60)
-            add_button(doc, sheet, form, "btn_del_" + key, "Delete | حذف",
-                       sheet.getCellByPosition(ic, btn_row), 0xC0392B)
-            # +2 rows so the 7mm-tall button clears Save above it
+                       sheet.getCellByPosition(ic, btn_row), 0x27AE60)
             add_button(doc, sheet, form, "btn_clear_" + key, "Clear | مسح",
                        sheet.getCellByPosition(lc, btn_row + 2), CLEAR_BG)
+            add_button(doc, sheet, form, "btn_del_" + key, "Delete | حذف",
+                       sheet.getCellByPosition(ic, btn_row + 2), 0xC0392B)
             max_rows = max(max_rows, len(rows))
         band_top = band_top + 1 + max_rows + 5   # room for the two button rows
     # widths
@@ -948,6 +1157,8 @@ def wire_buttons(form):
             macro = "Del_" + nm[len("btn_del_"):]
         elif nm.startswith("btn_clear_"):
             macro = "Clear_" + nm[len("btn_clear_"):]
+        elif nm.startswith("btn_load_"):
+            macro = "Load_" + nm[len("btn_load_"):]
         elif nm == "btn_refresh":
             macro = "RefreshView"
         elif nm == "btn_search":
@@ -1031,6 +1242,8 @@ def build_view(doc):
             vc.CharWeight = 150
             if mk is not None and key in MONEY_METRICS:
                 vc.NumberFormat = mk
+            if key in ALERT_METRICS:
+                vc.CellBackColor = 0xFDEBD0
             vm.getCellByPosition(0, vmrow).setString(key)
             vm.getCellByPosition(1, vmrow).setValue(row)
             vmrow += 1
@@ -1164,6 +1377,18 @@ def build_app():
                            "in_row", "in_col", "fk_target", "required"]):
         meta.getCellByPosition(j, 0).setString(h)
 
+    # eligibility_criteria is the config table for the computed is_accepted;
+    # seed one editable row so the rule is live out of the box.
+    # ponytail: single flat threshold; per-family-size rules (max_children) when needed
+    elig = get_or_add_sheet(doc, "eligibility_criteria")
+    if elig.getCellByPosition(0, 1).getString().strip() == "" \
+            and elig.getCellByPosition(0, 1).getValue() == 0:
+        elig.getCellByPosition(0, 1).setValue(1)          # id
+        hdr = [elig.getCellByPosition(c, 0).getString().split("|")[0].strip()
+               for c in range(8)]
+        if "max_net_income" in hdr:
+            elig.getCellByPosition(hdr.index("max_net_income"), 1).setValue(500)
+
     meta_row = 1
     for sheet_name, keys in groups.items():
         s = get_or_add_sheet(doc, sheet_name)
@@ -1172,6 +1397,16 @@ def build_app():
         meta_row, form = render_sheet(doc, s, sheet_name, spec, keys, meta, meta_row)
         wire_buttons(form)
     meta.IsVisible = False
+
+    # keep the input tabs together: family sheet right after input_dashboards
+    try:
+        sheets = doc.getSheets()
+        for nm in sheets.ElementNames:
+            if nm.split("|")[0].strip() == "input_Family-الأسرة":
+                sheets.moveByName(nm, 3)
+                break
+    except Exception as e:
+        print("tab reorder skipped:", e)
 
     build_view(doc)
     build_search(doc)
