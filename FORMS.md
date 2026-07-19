@@ -55,6 +55,12 @@ everything, built by `tools/build_input_forms.py`.
   text and jumps to the matching row (or says it doesn't exist).
 - **`search` sheet**: type a term, click **بحث** for workbook-wide results, then
   select a result row and click **فتح النتيجة** to jump straight to that record.
+- **`followup` sheet (متابعة التنبيهات)** — the drill-down behind the ALERT
+  counts: `RefreshView` fills it with the actual records needing attention
+  (sheet, id, alert type, person/family name, reason — e.g. "بلا كفيل",
+  "تقييم قديم", "كفالة تنتهي قريباً"). Select a row, click **فتح السجل** to
+  jump to the record; the **المتابعة ←** button beside the dashboard's ALERTS
+  section takes the operator straight here.
 - Each form is a bilingual block with an `id` row and four buttons —
   **تحميل Load**, **حفظ Save**, **مسح Clear**, **⚠ حذف Delete**:
   - **Load** (the patch flow) → type an **id, a code, or a name** into the id

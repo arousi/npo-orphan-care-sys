@@ -73,6 +73,7 @@ SHEET_AR = {
     "donations": "التبرعات", "disbursements": "المصروفات",
     "assessments": "التقييمات", "documents": "المستندات", "audit_log": "سجل التدقيق",
     "view_dashboards": "لوحة المؤشرات", "search": "بحث شامل",
+    "followup": "متابعة التنبيهات",
 }
 
 # ---- Arabic labels for DB columns (matched by English name / token) ----
@@ -266,7 +267,7 @@ def bilingual_tab(doc, english, arabic):
 def bilingualize_db_sheets(doc):
     """Rename entity/lookup sheet tabs + rewrite their headers bilingual. Skips
     the app sheets. Idempotent (works on already-bilingual names via the token)."""
-    app = {"view_dashboards", "input_dashboards", "search", "guide",
+    app = {"view_dashboards", "input_dashboards", "search", "guide", "followup",
            "_form_meta", "_view_meta", "_fk_meta", "_id_seq"}
     sheets = doc.getSheets()
     for nm in list(sheets.ElementNames):
@@ -1302,6 +1303,8 @@ Sub RefreshView()
         Next tIx
     End If
 
+    RefreshFollowup fam, orph, spn, don, dn, asr, per, docg
+
     oView.getCellByPosition(1, 1).setString("آخر تحديث " & NowStr() & "   |   يتحدّث تلقائياً عند كل حفظ وفتح   |   auto-refreshes on save/open")
     oView.getCellByPosition(1, 1).CharColor = RGB(255, 255, 255)
     Exit Sub
@@ -1354,27 +1357,20 @@ FailFind:
     MsgBox "فشل البحث: " & Error$ & "  [سطر " & Erl & "]", 16, "Kahatayn"
 End Sub
 
-' open the search result the operator selected: activate the sheet + select the row
+' open the record of the selected row (search + followup sheets: col A = sheet, col B = id)
 Sub GoToResult()
     On Error GoTo FailGo
     Dim oS As Object, oSel As Object, r As Long, sSheet As String, sId As String
     Dim oT As Object, tRow As Long
-    oS = SheetByName("search")
+    oS = ThisComponent.CurrentController.ActiveSheet
     oSel = ThisComponent.CurrentController.Selection
     r = oSel.RangeAddress.StartRow
-    If r < 6 Then
-        MsgBox "اختر صف نتيجة من الجدول أولاً ثم اضغط فتح النتيجة", 48, "Kahatayn"
-        Exit Sub
-    End If
     sSheet = oS.getCellByPosition(0, r).getString()
     sId = oS.getCellByPosition(1, r).getString()
-    If sSheet = "" Then
-        MsgBox "لا توجد نتيجة في هذا الصف", 48, "Kahatayn"
-        Exit Sub
-    End If
-    oT = SheetByName(sSheet)
+    oT = Nothing
+    If sSheet <> "" Then oT = SheetByName(sSheet)
     If IsNull(oT) Then
-        MsgBox "الورقة غير موجودة: " & sSheet, 16, "Kahatayn"
+        MsgBox "اختر صف نتيجة من الجدول أولاً ثم اضغط فتح السجل", 48, "Kahatayn"
         Exit Sub
     End If
     ThisComponent.CurrentController.setActiveSheet(oT)
@@ -1383,7 +1379,233 @@ Sub GoToResult()
     ThisComponent.CurrentController.select(oT.getCellRangeByPosition(0, tRow, LastCol(oT), tRow))
     Exit Sub
 FailGo:
-    MsgBox "تعذر فتح النتيجة: " & Error$ & "  [سطر " & Erl & "]", 16, "Kahatayn"
+    MsgBox "تعذر فتح السجل: " & Error$ & "  [سطر " & Erl & "]", 16, "Kahatayn"
+End Sub
+
+Sub GoToFollowup()
+    Dim oFu As Object
+    oFu = SheetByName("followup")
+    If Not IsNull(oFu) Then ThisComponent.CurrentController.setActiveSheet(oFu)
+End Sub
+
+Function PersonNameOf(per, sPid As String) As String
+    Dim cIdx As Integer, cFn As Integer, cLn As Integer, r As Long
+    If IsNull(per) Or sPid = "" Then Exit Function
+    cIdx = ColIx(per, "id") : cFn = ColIx(per, "first_name") : cLn = ColIx(per, "last_name")
+    If cIdx < 0 Then Exit Function
+    For r = 1 To UBound(per)
+        If CStr(per(r)(cIdx)) = sPid Then
+            PersonNameOf = Trim(CStr(per(r)(cFn)) & " " & CStr(per(r)(cLn)))
+            Exit Function
+        End If
+    Next r
+End Function
+
+Function FamilyCodeOf(fam, sFid As String) As String
+    Dim cIdx As Integer, cCode As Integer, r As Long
+    If IsNull(fam) Or sFid = "" Then Exit Function
+    cIdx = ColIx(fam, "id") : cCode = ColIx(fam, "family_code")
+    If cIdx < 0 Or cCode < 0 Then Exit Function
+    For r = 1 To UBound(fam)
+        If CStr(fam(r)(cIdx)) = sFid Then
+            FamilyCodeOf = CStr(fam(r)(cCode))
+            Exit Function
+        End If
+    Next r
+End Function
+
+Function OrphanNameOf(orph, per, sOid As String) As String
+    Dim cIdx As Integer, cPer As Integer, r As Long
+    If IsNull(orph) Or sOid = "" Then Exit Function
+    cIdx = ColIx(orph, "id") : cPer = ColIx(orph, "person_id")
+    If cIdx < 0 Or cPer < 0 Then Exit Function
+    For r = 1 To UBound(orph)
+        If CStr(orph(r)(cIdx)) = sOid Then
+            OrphanNameOf = PersonNameOf(per, CStr(orph(r)(cPer)))
+            Exit Function
+        End If
+    Next r
+End Function
+
+Sub FuRow(oFu As Object, ByRef nRw As Long, sSheet As String, sId As String, sAlert As String, sDesc As String, sDetail As String)
+    If nRw > 500 Then Exit Sub
+    oFu.getCellByPosition(0, nRw).setString(sSheet)
+    oFu.getCellByPosition(1, nRw).setString(sId)
+    oFu.getCellByPosition(2, nRw).setString(sAlert)
+    oFu.getCellByPosition(3, nRw).setString(sDesc)
+    oFu.getCellByPosition(4, nRw).setString(sDetail)
+    nRw = nRw + 1
+End Sub
+
+' fill the followup sheet with the actual records behind each ALERT count
+Sub RefreshFollowup(fam, orph, spn, don, dn, asr, per, docg)
+    Dim oFu As Object, nRw As Long, r As Long, r2 As Long
+    oFu = SheetByName("followup")
+    If IsNull(oFu) Then Exit Sub
+    oFu.getCellRangeByName("A4:E1000").clearContents(7)
+    nRw = 3
+
+    ' 1) orphans turning 18 soon
+    Dim cAct As Integer, cAd As Integer, cPid As Integer, cOid As Integer, cBd As Integer, cPI As Integer
+    Dim bd As Double, agev As Double
+    If Not IsNull(orph) And Not IsNull(per) Then
+        cAct = ColIx(orph, "is_active") : cAd = ColIx(orph, "is_adult") : cPid = ColIx(orph, "person_id")
+        cOid = ColIx(orph, "id") : cBd = ColIx(per, "birth_date") : cPI = ColIx(per, "id")
+        If cAct >= 0 And cAd >= 0 And cPid >= 0 And cBd >= 0 And cPI >= 0 Then
+            For r = 1 To UBound(orph)
+                If IsTrue(orph(r)(cAct)) And Not IsTrue(orph(r)(cAd)) Then
+                    For r2 = 1 To UBound(per)
+                        If CStr(per(r2)(cPI)) = CStr(orph(r)(cPid)) Then
+                            bd = AsDateVal(per(r2)(cBd))
+                            If bd > 0 Then
+                                agev = (CDbl(Now()) - bd) / 365.25
+                                If agev >= 17.5 Then
+                                    FuRow oFu, nRw, "orphans", CStr(orph(r)(cOid)), "يبلغ 18 قريباً", PersonNameOf(per, CStr(orph(r)(cPid))), "العمر الحالي: " & Format(agev, "0.0") & " سنة"
+                                End If
+                            End If
+                            Exit For
+                        End If
+                    Next r2
+                End If
+            Next r
+        End If
+    End If
+
+    ' 2) active orphans without an active kafala
+    Dim cSpO As Integer, cSpS As Integer, hit As Boolean
+    If Not IsNull(orph) Then
+        cAct = ColIx(orph, "is_active") : cOid = ColIx(orph, "id")
+        cSpO = -1 : cSpS = -1
+        If Not IsNull(spn) Then
+            cSpO = ColIx(spn, "orphan_id") : cSpS = ColIx(spn, "status")
+        End If
+        If cAct >= 0 And cOid >= 0 Then
+            For r = 1 To UBound(orph)
+                If IsTrue(orph(r)(cAct)) Then
+                    hit = False
+                    If cSpO >= 0 And cSpS >= 0 Then
+                        For r2 = 1 To UBound(spn)
+                            If CStr(spn(r2)(cSpO)) = CStr(orph(r)(cOid)) And LCase(Trim(CStr(spn(r2)(cSpS)))) = "active" Then
+                                hit = True : Exit For
+                            End If
+                        Next r2
+                    End If
+                    If Not hit Then FuRow oFu, nRw, "orphans", CStr(orph(r)(cOid)), "بلا كفيل", OrphanNameOf(orph, per, CStr(orph(r)(cOid))), "يحتاج كفالة نشطة"
+                End If
+            Next r
+        End If
+    End If
+
+    ' 3) active kafalas expiring within 60 days
+    Dim cEd As Integer, cSpI As Integer, endv As Double
+    If Not IsNull(spn) Then
+        cSpS = ColIx(spn, "status") : cEd = ColIx(spn, "end_date")
+        cSpI = ColIx(spn, "id") : cSpO = ColIx(spn, "orphan_id")
+        If cSpS >= 0 And cEd >= 0 And cSpI >= 0 Then
+            For r = 1 To UBound(spn)
+                If LCase(Trim(CStr(spn(r)(cSpS)))) = "active" Then
+                    endv = AsDateVal(spn(r)(cEd))
+                    If endv > 0 Then
+                        If endv - CDbl(Now()) <= 60 Then
+                            FuRow oFu, nRw, "sponsorships", CStr(spn(r)(cSpI)), "كفالة تنتهي قريباً", OrphanNameOf(orph, per, CStr(spn(r)(cSpO))), "تاريخ الانتهاء: " & CStr(spn(r)(cEd))
+                        End If
+                    End If
+                End If
+            Next r
+        End If
+    End If
+
+    ' 4) documents expiring within 60 days
+    Dim cEx As Integer, cDcI As Integer, cRef As Integer, sRef As String
+    If Not IsNull(docg) Then
+        cEx = ColIx(docg, "expiry_date") : cDcI = ColIx(docg, "id") : cRef = ColIx(docg, "reference")
+        If cEx >= 0 And cDcI >= 0 Then
+            For r = 1 To UBound(docg)
+                endv = AsDateVal(docg(r)(cEx))
+                If endv > 0 Then
+                    If endv - CDbl(Now()) <= 60 Then
+                        sRef = ""
+                        If cRef >= 0 Then sRef = CStr(docg(r)(cRef))
+                        FuRow oFu, nRw, "documents", CStr(docg(r)(cDcI)), "مستند ينتهي قريباً", sRef, "تاريخ الانتهاء: " & CStr(docg(r)(cEx))
+                    End If
+                End If
+            Next r
+        End If
+    End If
+
+    ' 5) families never assessed + 6) stale latest assessment
+    Dim cFid As Integer, cAF As Integer, cADt As Integer, cAId As Integer
+    Dim best As Double, bestDate As Double, sc As Double, seenFam As Boolean
+    If Not IsNull(fam) Then
+        cFid = ColIx(fam, "id")
+        cAF = -1 : cADt = -1 : cAId = -1
+        If Not IsNull(asr) Then
+            cAF = ColIx(asr, "family_id") : cADt = ColIx(asr, "date") : cAId = ColIx(asr, "id")
+        End If
+        If cFid >= 0 Then
+            For r = 1 To UBound(fam)
+                If CStr(fam(r)(cFid)) <> "" Then
+                    seenFam = False : best = -1 : bestDate = 0
+                    If cAF >= 0 Then
+                        For r2 = 1 To UBound(asr)
+                            If CStr(asr(r2)(cAF)) = CStr(fam(r)(cFid)) Then
+                                seenFam = True
+                                sc = AsrScore(asr, r2, cADt, cAId)
+                                If sc > best Then
+                                    best = sc
+                                    If cADt >= 0 Then bestDate = AsDateVal(asr(r2)(cADt)) Else bestDate = 0
+                                End If
+                            End If
+                        Next r2
+                    End If
+                    If Not seenFam Then
+                        FuRow oFu, nRw, "families", CStr(fam(r)(cFid)), "أسرة بلا تقييم", FamilyCodeOf(fam, CStr(fam(r)(cFid))), "لم تُقيَّم بعد"
+                    ElseIf bestDate = 0 Then
+                        FuRow oFu, nRw, "families", CStr(fam(r)(cFid)), "تقييم قديم", FamilyCodeOf(fam, CStr(fam(r)(cFid))), "آخر تقييم بدون تاريخ"
+                    ElseIf CDbl(Now()) - bestDate > 365 Then
+                        FuRow oFu, nRw, "families", CStr(fam(r)(cFid)), "تقييم قديم", FamilyCodeOf(fam, CStr(fam(r)(cFid))), "آخر تقييم منذ أكثر من سنة"
+                    End If
+                End If
+            Next r
+        End If
+    End If
+
+    ' 7) donors with no dated donation in the last 6 months
+    Dim cDid As Integer, cDPer As Integer, cDnD As Integer, cDnDt As Integer
+    Dim recent As Boolean, dv As Double, lastd As Double, sLast As String
+    If Not IsNull(don) Then
+        cDid = ColIx(don, "id") : cDPer = ColIx(don, "person_id")
+        cDnD = -1 : cDnDt = -1
+        If Not IsNull(dn) Then
+            cDnD = ColIx(dn, "donor_id") : cDnDt = ColIx(dn, "date")
+        End If
+        If cDid >= 0 Then
+            For r = 1 To UBound(don)
+                If CStr(don(r)(cDid)) <> "" Then
+                    recent = False : lastd = 0
+                    If cDnD >= 0 And cDnDt >= 0 Then
+                        For r2 = 1 To UBound(dn)
+                            If CStr(dn(r2)(cDnD)) = CStr(don(r)(cDid)) Then
+                                dv = AsDateVal(dn(r2)(cDnDt))
+                                If dv > lastd Then lastd = dv
+                                If dv > 0 Then
+                                    If CDbl(Now()) - dv <= 183 Then recent = True
+                                End If
+                            End If
+                        Next r2
+                    End If
+                    If Not recent Then
+                        If lastd > 0 Then sLast = "آخر تبرع: " & Format(CDate(lastd), "YYYY-MM-DD") Else sLast = "لا يوجد تبرع مؤرَّخ"
+                        FuRow oFu, nRw, "donors", CStr(don(r)(cDid)), "متبرع غير نشط", PersonNameOf(per, CStr(don(r)(cDPer))), sLast
+                    End If
+                End If
+            Next r
+        End If
+    End If
+
+    If nRw = 3 Then
+        oFu.getCellByPosition(3, 3).setString("لا توجد تنبيهات — كل شيء على ما يرام")
+    End If
 End Sub
 
 ' ---------- deep search across every data sheet ----------
@@ -1405,7 +1627,7 @@ Sub SearchAll()
     outRow = 6 : hits = 0 : capped = False
     For k = 0 To UBound(nm)
         cn = Canon(nm(k))
-        If Left(cn, 6) <> "input_" And Left(cn, 1) <> "_" And cn <> "view_dashboards" And cn <> "search" And cn <> "guide" Then
+        If Left(cn, 6) <> "input_" And Left(cn, 1) <> "_" And cn <> "view_dashboards" And cn <> "search" And cn <> "guide" And cn <> "followup" Then
             g = Grid(nm(k))
             If Not IsNull(g) Then
                 For r = 1 To UBound(g)
@@ -1579,7 +1801,7 @@ def ensure_zebra_style(doc):
 def style_db_sheets(doc):
     """Readability pass over the DB/lookup sheets: styled frozen header row,
     zebra row banding, auto-fit columns, and a per-sheet find button."""
-    app = {"view_dashboards", "input_dashboards", "search", "guide",
+    app = {"view_dashboards", "input_dashboards", "search", "guide", "followup",
            "_form_meta", "_view_meta", "_fk_meta", "_id_seq"}
     ensure_zebra_style(doc)
     ctrl = doc.getCurrentController()
@@ -1759,9 +1981,12 @@ def build_view(doc):
     sp.setString("الرسوم البيانية بجانب هذا الجدول ←")
     sp.CharColor = 0x5D6D7E
 
-    # Refresh button (top-right)
+    # Refresh button (top-right) + drill-down shortcut beside the ALERTS section
     add_button(doc, v, "btn_refresh", "تحديث",
                v.getCellByPosition(4, 1), 0x2980B9, "RefreshView")
+    add_button(doc, v, "btn_followup", "المتابعة ←",
+               v.getCellByPosition(3, mrows["turning_18"] - 1), 0xE67E22,
+               "GoToFollowup")
 
 
 def build_search(doc):
@@ -1814,10 +2039,51 @@ GUIDE_LINES = [
     ("مسح", "يفرغ خانات النموذج فقط، لا يحذف شيئاً"),
     ("⚠ حذف", "حذف نهائي بعد تأكيد — يُمنع إذا كان السجل مستخدماً في جداول أخرى"),
     ("بحث", "زر بحث في كل ورقة بيانات ينقلك إلى الصف المطلوب، وورقة البحث الشامل تبحث في كل الأوراق — اختر صف نتيجة واضغط فتح النتيجة"),
+    ("المتابعة", "ورقة متابعة التنبيهات تعرض السجلات نفسها خلف كل رقم في التنبيهات (من يبلغ 18، بلا كفيل، كفالات ومستندات تنتهي، تقييمات قديمة، متبرعون غير نشطين) — اختر صفاً واضغط فتح السجل"),
     ("الاستحقاق", "يُحسب تلقائياً: صافي دخل الأسرة ≤ الحد المكتوب في ورقة eligibility_criteria (عدّل الحد هناك)"),
     ("لوحة المؤشرات", "تتحدث تلقائياً عند كل حفظ وعند فتح الملف؛ الرسوم البيانية بجانب جدول المؤشرات"),
     ("تنبيه", "أدخل وعدّل عبر النماذج لا مباشرة في أوراق البيانات — التعديل المباشر لا يُحدّث اللوحة ولا يتحقق من الروابط"),
 ]
+
+
+def build_followup(doc):
+    """The drill-down behind the ALERT counts: RefreshView fills this sheet
+    with the actual records needing attention (sheet, id, alert, who, detail);
+    فتح السجل jumps straight to the record's row."""
+    fu = get_or_add_sheet(doc, "followup")
+    clear_controls(fu)
+    clear_cells(fu)
+    t = fu.getCellByPosition(0, 0)
+    t.setString("متابعة التنبيهات — السجلات التي تحتاج مراجعة")
+    t.CharWeight = 150
+    t.CharHeight = 15
+    t.CharColor = 0xFFFFFF
+    t.CellBackColor = TITLE_BG
+    fu.getCellRangeByName("A1:E1").merge(True)
+    hint = fu.getCellByPosition(0, 1)
+    hint.setString("تتحدث تلقائياً مع اللوحة — اختر صفاً ثم اضغط فتح السجل للانتقال إليه")
+    hint.CharColor = 0x5D6D7E
+    for i, h in enumerate(["الورقة", "المعرف", "التنبيه", "الاسم / الوصف", "التفصيل"]):
+        c = fu.getCellByPosition(i, 2)
+        c.setString(h)
+        c.CharWeight = 150
+        c.CellBackColor = HEADER_BG
+        c.CharColor = 0xFFFFFF
+    add_button(doc, fu, "btn_fu_goto", "فتح السجل",
+               fu.getCellByPosition(5, 1), 0x27AE60, "GoToResult")
+    add_button(doc, fu, "btn_fu_refresh", "تحديث",
+               fu.getCellByPosition(6, 1), 0x2980B9, "RefreshView")
+    ensure_zebra_style(doc)
+    band = fu.getCellRangeByPosition(0, 3, 4, 600)
+    cf = band.ConditionalFormat
+    cf.clear()
+    cf.addNew((_pv("Operator", uno.Enum("com.sun.star.sheet.ConditionOperator", "FORMULA")),
+               _pv("Formula1", "ISEVEN(ROW())"),
+               _pv("StyleName", "KahataynZebra")))
+    band.ConditionalFormat = cf
+    for i, w in enumerate((3800, 2400, 5200, 6000, 6800)):
+        fu.getColumns().getByIndex(i).Width = w
+    bilingual_tab(doc, "followup", SHEET_AR["followup"])
 
 
 def build_guide(doc):
@@ -1927,7 +2193,7 @@ def build_app():
     sheets_all = doc.getSheets()
     for nm in sheets_all.ElementNames:
         tok = _canon(nm)
-        if tok.startswith(("input_", "_", "view_", "search", "guide")):
+        if tok.startswith(("input_", "_", "view_", "search", "guide", "followup")):
             continue
         if tok in existing:
             continue
@@ -1964,6 +2230,7 @@ def build_app():
 
     build_view(doc)
     build_search(doc)
+    build_followup(doc)
     build_guide(doc)
     bilingualize_db_sheets(doc)                 # DB sheet tabs + headers -> bilingual
     style_db_sheets(doc)                        # readable tables + per-sheet find
@@ -1972,15 +2239,25 @@ def build_app():
                     ("input_dashboards", "الإدخال الرئيسي")):
         bilingual_tab(doc, eng, ar)             # app sheet tabs -> bilingual
 
-    # tab order: guide first, then search/view/inputs
+    # tab order: guide, search, view, followup, inputs
     try:
         sheets = doc.getSheets()
         for nm in list(sheets.ElementNames):
             if _canon(nm) == "guide":
                 sheets.moveByName(nm, 0)
                 break
+        for nm in list(sheets.ElementNames):
+            if _canon(nm) == "followup":
+                sheets.moveByName(nm, 3)
+                break
+        for i, tok in enumerate(("input_dashboards", "input_Family-الأسرة",
+                                 "input_Donor-التبرع", "input_Utility-المرفقات")):
+            for nm in list(sheets.ElementNames):
+                if _canon(nm) == tok:
+                    sheets.moveByName(nm, 4 + i)
+                    break
     except Exception as e:
-        print("guide tab reorder skipped:", e)
+        print("tab reorder skipped:", e)
 
     inject_basic(doc, build_basic(list(spec.keys())))
     # compile probe: any Basic syntax error kills the WHOLE module silently at
