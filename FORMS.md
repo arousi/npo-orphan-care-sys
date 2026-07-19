@@ -42,16 +42,24 @@ everything, built by `tools/build_input_forms.py`.
   - `input_Family-الأسرة` — Family, Assessment
   - `input_Donor-التبرع` (money) — Donation, Sponsorship, Disbursement
   - `input_Utility-المرفقات` — Contact, Bank Account, Document
-- Each form is a bilingual (EN/AR) block with an `id` row and four buttons —
-  **Load | تحميل**, **Save | حفظ**, **Clear | مسح**, **Delete | حذف**:
+- All app sheets are **right-to-left with Arabic-first labels** (the DB sheets
+  keep `english | عربي` headers — code and exports key on the English token).
+  A bilingual **`guide`** sheet (first tab) explains every button and rule, and
+  the title+status rows are frozen so save feedback stays visible while scrolled.
+- Each form is a bilingual block with an `id` row and four buttons —
+  **تحميل Load**, **حفظ Save**, **مسح Clear**, **⚠ حذف Delete**:
   - **Load** (the patch flow) → type an **id, a code, or a name** into the id
-    cell, click Load: the form fills with the record's current values. Edit any
-    field, hit **Save** — only what you changed is patched; no hunting through
-    the data sheets.
-  - **Save**, `id` blank → insert a new row (fresh id); `id` filled → update that
-    row (blank fields are left unchanged).
-  - **Delete** → remove the row with that `id` (asks to confirm first).
+    cell (it has an on-select hint), click Load: the form fills with the
+    record's current values. Edit any field, hit **Save** — only what you
+    changed is patched; no hunting through the data sheets.
+  - **Save**, `id` blank → asks "Create a NEW record?" then inserts with a fresh
+    id; `id` filled → update that row (blank fields are left unchanged).
+  - **Delete** → confirmed, and **blocked while other tables still reference
+    the record** (the FK graph lives on the hidden `_fk_meta` sheet).
   - **Clear** → blank every input cell of that form (nothing is saved).
+  - Ids come from a hidden **`_id_seq`** counter and are **never reused** after
+    a delete — an old FK can never silently point at a new record.
+  - Every save/delete appends a row to **`audit_log`** (table, id, action, when).
   - **Link fields** accept the target's numeric id, its code (`donor_code` /
     `family_code` / `volunteer_code`) or, for a person, `First Last` — resolved to
     the id automatically. An unresolvable link is **rejected**, never stored wrong.
@@ -64,12 +72,22 @@ everything, built by `tools/build_input_forms.py`.
   from the **`eligibility_criteria`** sheet (row 2 is the NPO's config — seeded at
   500 LYD, edit it and every family's eligibility recascades on the next refresh).
 - **`view_dashboards`** — facts computed by the Basic sub `RefreshView()` and
-  written as **plain values (no formulas)**: key figures, an **ALERTS** section
-  (orphans turning 18 within 6 months, orphans without a kafeel, kafalas expiring
-  within 60 days, families eligible by latest assessment + the live threshold),
-  money totals, breakdowns, and a last-6-months in/out table; four embedded charts
-  read those cells and update on every refresh. Refreshes after every Save/Delete,
-  on document open (`OnLoad`), and via the **Refresh | تحديث** button.
+  written as **plain values (no formulas)**: key figures; an **ALERTS** section
+  (orphans turning 18 within 6 months, orphans without a kafeel, kafalas and
+  documents expiring within 60 days, families never assessed, assessments older
+  than a year, donors inactive 6 months, families eligible by latest **dated**
+  assessment + the live threshold); financials — **LYD-only** (non-LYD rows are
+  counted in their own "excluded" alert), disbursed counts **completed only**,
+  committed active kafala and pending disbursements shown separately; breakdowns
+  resolved by lookup **name** (never hardcoded ids) with an "Other" residual
+  bucket; and a last-6-months in/out table. Four embedded charts read those
+  cells and update on every refresh. Refreshes after every Save/Delete, on open
+  (`OnLoad`), and via the **تحديث Refresh** button.
+  - ⚠ Direct cell edits on a DB sheet bypass the forms: the dashboard stays
+    stale until the next save/open, and no validation or audit runs — use the
+    forms.
+  - Only the FIRST `eligibility_criteria` row is read; adding tiered rows is a
+    silent no-op today.
 - Hidden `_form_meta` and `_view_meta` sheets drive the engine (don't edit by hand).
 
 **Rebuild it** (idempotent — re-run after editing `forms_spec.json` or `SHEET_ASSIGN`):

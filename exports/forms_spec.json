@@ -610,19 +610,19 @@
         {
           "name": "gov_support_daman",
           "label_en": "Daman Support",
-          "label_ar": "مرتب الضمان",
+          "label_ar": "دعم الضمان",
           "type": "currency"
         },
         {
           "name": "gov_support_tadamun",
           "label_en": "Tadamun Support",
-          "label_ar": "مرتب التضامن",
+          "label_ar": "دعم التضامن",
           "type": "currency"
         },
         {
           "name": "gov_support_child",
           "label_en": "Child Support",
-          "label_ar": "مرتب الطفل",
+          "label_ar": "دعم الطفل",
           "type": "currency"
         },
         {
