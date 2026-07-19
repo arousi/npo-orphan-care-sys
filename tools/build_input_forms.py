@@ -45,9 +45,9 @@ SPEC = os.path.join(HERE, "..", "exports", "forms_spec.json")
 DEFAULT_SHEET = "input_dashboards"
 SHEET_ASSIGN = {
     "person": "input_dashboards", "orphan": "input_dashboards",
-    "representative": "input_dashboards", "donor": "input_dashboards",
-    "volunteer": "input_dashboards",
-    "family": "input_Family-الأسرة", "assessment": "input_Family-الأسرة",
+    "donor": "input_dashboards", "volunteer": "input_dashboards",
+    "family": "input_Family-الأسرة", "representative": "input_Family-الأسرة",
+    "assessment": "input_Family-الأسرة",
     "donation": "input_Donor-التبرع", "sponsorship": "input_Donor-التبرع",
     "disbursement": "input_Donor-التبرع",
     "contact": "input_Utility-المرفقات", "bank_account": "input_Utility-المرفقات",
