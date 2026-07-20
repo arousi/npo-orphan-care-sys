@@ -1,0 +1,245 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "format:ASMT-{YYYY}-{####}",
+ "creation": "2026-07-20 12:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "family",
+  "cb1",
+  "assessment_date",
+  "sb_income",
+  "salary",
+  "side_income",
+  "cb2",
+  "gov_support_daman",
+  "gov_support_tadamun",
+  "gov_support_child",
+  "sb_expenses",
+  "rent",
+  "utilities",
+  "food",
+  "cb3",
+  "education",
+  "health",
+  "other_expenses",
+  "sb_result",
+  "total_income",
+  "total_expenses",
+  "cb4",
+  "net_income",
+  "is_accepted",
+  "sb_notes",
+  "notes",
+  "legacy_id"
+ ],
+ "fields": [
+  {
+   "fieldname": "family",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Family",
+   "options": "Family",
+   "reqd": 1
+  },
+  {
+   "fieldname": "cb1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "Today",
+   "fieldname": "assessment_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Assessment Date",
+   "reqd": 1
+  },
+  {
+   "fieldname": "sb_income",
+   "fieldtype": "Section Break",
+   "label": "Monthly Income"
+  },
+  {
+   "fieldname": "salary",
+   "fieldtype": "Currency",
+   "label": "Salary"
+  },
+  {
+   "fieldname": "side_income",
+   "fieldtype": "Currency",
+   "label": "Side Income"
+  },
+  {
+   "fieldname": "cb2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "gov_support_daman",
+   "fieldtype": "Currency",
+   "label": "Gov Support (Daman)"
+  },
+  {
+   "fieldname": "gov_support_tadamun",
+   "fieldtype": "Currency",
+   "label": "Gov Support (Tadamun)"
+  },
+  {
+   "fieldname": "gov_support_child",
+   "fieldtype": "Currency",
+   "label": "Gov Support (Child Grant)"
+  },
+  {
+   "fieldname": "sb_expenses",
+   "fieldtype": "Section Break",
+   "label": "Monthly Expenses"
+  },
+  {
+   "fieldname": "rent",
+   "fieldtype": "Currency",
+   "label": "Rent"
+  },
+  {
+   "fieldname": "utilities",
+   "fieldtype": "Currency",
+   "label": "Utilities"
+  },
+  {
+   "fieldname": "food",
+   "fieldtype": "Currency",
+   "label": "Food"
+  },
+  {
+   "fieldname": "cb3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "education",
+   "fieldtype": "Currency",
+   "label": "Education"
+  },
+  {
+   "fieldname": "health",
+   "fieldtype": "Currency",
+   "label": "Health"
+  },
+  {
+   "fieldname": "other_expenses",
+   "fieldtype": "Currency",
+   "label": "Other Expenses"
+  },
+  {
+   "fieldname": "sb_result",
+   "fieldtype": "Section Break",
+   "label": "Result"
+  },
+  {
+   "fieldname": "total_income",
+   "fieldtype": "Currency",
+   "label": "Total Income",
+   "read_only": 1
+  },
+  {
+   "fieldname": "total_expenses",
+   "fieldtype": "Currency",
+   "label": "Total Expenses",
+   "read_only": 1
+  },
+  {
+   "fieldname": "cb4",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "net_income",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Net Income",
+   "read_only": 1
+  },
+  {
+   "fieldname": "is_accepted",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Is Accepted"
+  },
+  {
+   "fieldname": "sb_notes",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Text",
+   "label": "Notes"
+  },
+  {
+   "fieldname": "legacy_id",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Legacy ID",
+   "no_copy": 1,
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 1,
+ "issingle": 0,
+ "istable": 0,
+ "links": [],
+ "modified": "2026-07-20 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Orphan Care",
+ "name": "Family Assessment",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "NPO Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "NPO Staff",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "NPO Volunteer"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

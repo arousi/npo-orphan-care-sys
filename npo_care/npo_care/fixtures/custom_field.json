@@ -1,0 +1,32 @@
+[
+ {
+  "doctype": "Custom Field",
+  "dt": "Contact",
+  "fieldname": "national_id",
+  "fieldtype": "Data",
+  "insert_after": "last_name",
+  "label": "National ID",
+  "name": "Contact-national_id"
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "Contact",
+  "fieldname": "whatsapp",
+  "fieldtype": "Data",
+  "insert_after": "mobile_no",
+  "label": "WhatsApp",
+  "name": "Contact-whatsapp"
+ },
+ {
+  "doctype": "Custom Field",
+  "dt": "Contact",
+  "fieldname": "legacy_id",
+  "fieldtype": "Data",
+  "hidden": 1,
+  "insert_after": "whatsapp",
+  "label": "Legacy ID",
+  "name": "Contact-legacy_id",
+  "no_copy": 1,
+  "read_only": 1
+ }
+]

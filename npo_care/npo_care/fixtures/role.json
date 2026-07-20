@@ -1,0 +1,17 @@
+[
+ {
+  "desk_access": 1,
+  "doctype": "Role",
+  "role_name": "NPO Manager"
+ },
+ {
+  "desk_access": 1,
+  "doctype": "Role",
+  "role_name": "NPO Staff"
+ },
+ {
+  "desk_access": 1,
+  "doctype": "Role",
+  "role_name": "NPO Volunteer"
+ }
+]
