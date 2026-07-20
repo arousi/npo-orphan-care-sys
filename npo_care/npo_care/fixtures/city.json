@@ -1,0 +1,32 @@
+[
+ {
+  "city_name": "Tripoli",
+  "doctype": "City",
+  "name": "Tripoli"
+ },
+ {
+  "city_name": "Zawia",
+  "doctype": "City",
+  "name": "Zawia"
+ },
+ {
+  "city_name": "Misurata",
+  "doctype": "City",
+  "name": "Misurata"
+ },
+ {
+  "city_name": "Zintan",
+  "doctype": "City",
+  "name": "Zintan"
+ },
+ {
+  "city_name": "Tarhuna",
+  "doctype": "City",
+  "name": "Tarhuna"
+ },
+ {
+  "city_name": "Tajura",
+  "doctype": "City",
+  "name": "Tajura"
+ }
+]
