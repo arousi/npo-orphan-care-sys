@@ -132,6 +132,12 @@ The `Documents` table's `path` column stores the relative path from
 
 ## ERPNext migration (Phase 8)
 
+> **Superseded (2026-07-20):** the migration target is now a standalone
+> frappe-only app — see [`npo_care/`](npo_care/) and
+> [`FRAPPE_MIGRATION_GUIDE.md`](FRAPPE_MIGRATION_GUIDE.md). This section is
+> kept as the field-mapping reference; the DocType specs below were carried
+> into `npo_care` (ERPNext + non_profit dependency dropped).
+
 The canonical 3NF schema (`main.ods` / `tools/canonical_schema.py`) is built to
 migrate cleanly into **ERPNext v15** with the **Non-Profit** app. The Non-Profit
 module was removed from core ERPNext in v14 and now ships as a standalone Frappe

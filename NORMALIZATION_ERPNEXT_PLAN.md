@@ -8,6 +8,13 @@ customization.
 **Status:** Plan — for review before implementation.
 **Last updated:** 2026-07-02
 
+> **Decision update (2026-07-20):** the Frappe target changed from
+> "ERPNext v15 + non_profit app" to a **standalone frappe-only app** —
+> scaffolded at [`npo_care/`](npo_care/), documented in
+> [`FRAPPE_MIGRATION_GUIDE.md`](FRAPPE_MIGRATION_GUIDE.md). §5's field
+> mappings remain valid as the DocType reference; the non_profit dependency
+> and ERPNext accounting DocTypes are dropped/deferred.
+
 ---
 
 ## 1. Executive summary
